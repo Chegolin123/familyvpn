@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Знак приложения: зелёный щит с галочкой — тот же образ, что и BrandMark внутри приложения. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Мягкое свечение вокруг щита -->
+    <path
+        android:fillColor="#3CDE93"
+        android:fillAlpha="0.20"
+        android:pathData="M54,24 L78,33 V54 C78,69.5 68,81 54,85.5 C40,81 30,69.5 30,54 V33 Z" />
+    <path
+        android:fillColor="#3CDE93"
+        android:pathData="M54,31 L73,38 V54 C73,65.5 65,74.5 54,78.5 C43,74.5 35,65.5 35,54 V38 Z" />
+    <path
+        android:fillColor="#0B1F33"
+        android:pathData="M45.5,55 L51,60.5 L63,47.5 L67,51.5 L51,68.5 L41.5,59 Z" />
+</vector>

@@ -1,9 +1,9 @@
 # Секреты и локальные файлы
-deploy/.env.prod
-deploy/.first-invite.txt
-deploy/.smoke-invite.txt
-deploy/.emu*.png
+deploy/.env*
+deploy/.*.txt
+deploy/.*.png
 android/local.properties
+docs/ui-redesign/
 
 # Python
 server/.venv/

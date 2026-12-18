@@ -4,6 +4,12 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -13,12 +19,17 @@ import ru.nexgate.vpnapp.ui.MainContent
 import ru.nexgate.vpnapp.ui.OnboardingScreen
 import ru.nexgate.vpnapp.ui.RevokedScreen
 
+/** Корневые экраны приложения; смена экрана проявляется, а не мигает. */
+private enum class RootScreen { Onboarding, Revoked, Main }
+
 class MainActivity : ComponentActivity() {
 
     private var pendingCode by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Контент идёт под системными панелями, экраны сами учитывают отступы (systemBarsPadding).
+        enableEdgeToEdge()
         handleIntent(intent)
         val graph = (application as App).graph
         setContent {
@@ -27,14 +38,25 @@ class MainActivity : ComponentActivity() {
                 val revoked by graph.revoked.collectAsState()
                 val revokedReason by graph.revokedReason.collectAsState()
                 val profile by graph.profile.collectAsState()
-                when {
-                    !enrolled -> OnboardingScreen(
-                        graph = graph,
-                        initialCode = pendingCode,
-                        onCodeConsumed = { pendingCode = null },
-                    )
-                    revoked -> RevokedScreen(graph = graph, reason = revokedReason)
-                    else -> MainContent(graph = graph, profile = profile)
+                val screen = when {
+                    !enrolled -> RootScreen.Onboarding
+                    revoked -> RootScreen.Revoked
+                    else -> RootScreen.Main
+                }
+                AnimatedContent(
+                    targetState = screen,
+                    transitionSpec = { fadeIn(tween(260)) togetherWith fadeOut(tween(120)) },
+                    label = "root",
+                ) { current ->
+                    when (current) {
+                        RootScreen.Onboarding -> OnboardingScreen(
+                            graph = graph,
+                            initialCode = pendingCode,
+                            onCodeConsumed = { pendingCode = null },
+                        )
+                        RootScreen.Revoked -> RevokedScreen(graph = graph, reason = revokedReason)
+                        RootScreen.Main -> MainContent(graph = graph, profile = profile)
+                    }
                 }
             }
         }
