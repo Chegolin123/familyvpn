@@ -1,0 +1,9 @@
+[Unit]
+Description=FamilyVPN: watch /opt/familyvpn/shared/peers.json
+
+[Path]
+PathChanged=/opt/familyvpn/shared/peers.json
+Unit=familyvpn-awg-sync.service
+
+[Install]
+WantedBy=multi-user.target

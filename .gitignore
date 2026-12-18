@@ -1,0 +1,22 @@
+# Секреты и локальные файлы
+deploy/.env.prod
+deploy/.first-invite.txt
+deploy/.smoke-invite.txt
+deploy/.emu*.png
+android/local.properties
+
+# Python
+server/.venv/
+server/data/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+
+# Android / Gradle
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/awgtunnel/build/
+android/.idea/
+*.apk

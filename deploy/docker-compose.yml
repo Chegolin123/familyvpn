@@ -1,0 +1,15 @@
+# FamilyVPN control-plane на NL-VPS (/opt/familyvpn).
+# Порт привязан к 127.0.0.1 — наружу только через nginx (nl.nexgate.ru:8443).
+services:
+  api:
+    build:
+      context: ./api
+    container_name: familyvpn-api
+    restart: unless-stopped
+    env_file:
+      - ./api/.env
+    ports:
+      - "127.0.0.1:8093:8093"
+    volumes:
+      - ./data:/data
+      - ./shared:/shared

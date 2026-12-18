@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Сеть — FamilyVPN{% endblock %}
+{% block content %}
+<section class="card">
+  <div class="card-head">
+    <h1>Сеть и профиль AmneziaWG 3.1</h1>
+    <span class="muted">ревизия профиля: {{ rev }}</span>
+  </div>
+  {% if error %}<div class="error">{{ error }}</div>{% endif %}
+  <form method="post" action="/admin/network" class="grid-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+
+    <h2 class="wide">Подключение</h2>
+    <label>Endpoint host<input name="endpoint_host" value="{{ values.endpoint_host }}" required></label>
+    <label>Endpoint port<input name="endpoint_port" value="{{ values.endpoint_port }}" required inputmode="numeric"></label>
+    <label>Подсеть<input name="subnet" value="{{ values.subnet }}" required></label>
+    <label>DNS 1<input name="dns1" value="{{ values.dns1 }}"></label>
+    <label>DNS 2<input name="dns2" value="{{ values.dns2 }}"></label>
+    <label>MTU<input name="mtu" value="{{ values.mtu }}" required inputmode="numeric"></label>
+    <label class="wide">Публичный ключ сервера (base64)<input name="server_pubkey" value="{{ values.server_pubkey }}" required></label>
+
+    <h2 class="wide">Маршруты (AllowedIPs)</h2>
+    <div class="wide">
+      <textarea name="allowed_ips" rows="8" spellcheck="false">{{ values.allowed_ips }}</textarea>
+      <div class="hint">
+        По одному CIDR на строку или через пробел/запятую.
+        <button type="button" class="small" onclick="document.querySelector('textarea[name=allowed_ips]').value='0.0.0.0/0'">Весь трафик (0.0.0.0/0)</button>
+      </div>
+    </div>
+
+    <h2 class="wide">Параметры обфускации AmneziaWG 3.1</h2>
+    {% for key, label, hint in awg_fields %}
+    <label>{{ label }}<input name="{{ key }}" value="{{ values.awg.get(key, '') }}" placeholder="{{ hint }}"></label>
+    {% endfor %}
+    {% for key, label in awg_bool_fields %}
+    <label class="check"><input type="checkbox" name="{{ key }}" {% if values.awg.get(key) %}checked{% endif %}> {{ label }}</label>
+    {% endfor %}
+
+    <div class="wide submit-row">
+      <button type="submit" class="primary">Опубликовать</button>
+      <span class="hint">Изменения увеличат ревизию профиля; приложения подтянут их при следующем обновлении профиля.</span>
+    </div>
+  </form>
+</section>
+{% endblock %}

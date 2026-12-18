@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""FamilyVPN: перегенерировать awg0.conf из shared/peers.json и применить пиров.
+
+Запускается systemd .path-юнитом при изменении /opt/familyvpn/shared/peers.json
+(API пишет файл при enroll/revoke/rotate/смене настроек сети).
+Пиры применяются через `awg syncconf`, контейнер не перезапускается.
+"""
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path("/opt/familyvpn")
+AWG_DIR = ROOT / "awg"
+PEERS_JSON = ROOT / "shared" / "peers.json"
+SERVER_KEY = AWG_DIR / "server.key"
+CONTAINER = "familyvpn-awg"
+IFACE = "awg0"
+
+AWG_KEYS = (
+    "Jc", "Jmin", "Jmax",
+    "S1", "S2", "S3", "S4",
+    "H1", "H2", "H3", "H4",
+    "I1", "I2", "I3", "I4", "I5",
+    "HeaderProtectionKey", "ContentPaddingAddition",
+    "RekeyAfterTime", "RekeyTimeout", "RejectAfterTime",
+    "KeepaliveTimeout", "MaxHandshakeAttempts",
+)
+AWG_BOOLS = ("RandomTrailers", "DisableCookies")
+
+
+def awg_lines(awg: dict) -> list[str]:
+    lines: list[str] = []
+    for key in AWG_KEYS:
+        value = awg.get(key)
+        if value is None:
+            continue
+        text = str(value).strip()
+        if text:
+            lines.append(f"{key} = {text}")
+    for key in AWG_BOOLS:
+        value = awg.get(key)
+        if value is None:
+            continue
+        if isinstance(value, bool):
+            on = value
+        else:
+            on = str(value).strip().lower() in ("1", "true", "on", "yes", "t")
+        lines.append(f"{key} = {'on' if on else 'off'}")
+    return lines
+
+
+def write_atomic(path: Path, text: str, mode: int) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def container_running() -> bool:
+    result = subprocess.run(
+        ["docker", "inspect", "-f", "{{.State.Running}}", CONTAINER],
+        capture_output=True, text=True,
+    )
+    return result.returncode == 0 and result.stdout.strip() == "true"
+
+
+def main() -> int:
+    if not PEERS_JSON.exists():
+        print("peers.json отсутствует — пропуск", file=sys.stderr)
+        return 0
+    data = json.loads(PEERS_JSON.read_text(encoding="utf-8"))
+    iface = data.get("interface") or {}
+    port = int(iface.get("endpoint_port") or 27400)
+    subnet = iface.get("subnet") or "10.10.9.0/24"
+    net = ipaddress.ip_network(subnet, strict=False)
+    server_ip = str(next(net.hosts()))
+    if not SERVER_KEY.exists():
+        print(f"нет {SERVER_KEY} — сначала сгенерируйте ключ сервера", file=sys.stderr)
+        return 1
+    server_private = SERVER_KEY.read_text(encoding="utf-8").strip()
+    awg = iface.get("awg") or {}
+    peers = data.get("peers") or []
+
+    base_if = [
+        f"PrivateKey = {server_private}",
+        f"ListenPort = {port}",
+    ]
+    post_up = (
+        f"iptables -A FORWARD -s {net} -i {IFACE} -o eth0 -j ACCEPT; "
+        f"iptables -A FORWARD -s {net} -i {IFACE} -o eth1 -j ACCEPT; "
+        f"iptables -t nat -A POSTROUTING -s {net} -o eth0 -j MASQUERADE; "
+        f"iptables -t nat -A POSTROUTING -s {net} -o eth1 -j MASQUERADE; "
+        "iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu"
+    )
+    post_down = post_up.replace(" -A ", " -D ")
+
+    full = ["[Interface]"] + base_if + [
+        f"Address = {server_ip}/{net.prefixlen}",
+        "MTU = 1280",
+    ] + awg_lines(awg) + [
+        f"PostUp = {post_up}",
+        f"PostDown = {post_down}",
+    ]
+    for peer in peers:
+        full += [
+            "[Peer]",
+            f"PublicKey = {peer['pubkey']}",
+            f"PresharedKey = {peer['psk']}",
+            f"AllowedIPs = {peer['allowed_ip']}",
+            "PersistentKeepalive = 15",
+        ]
+
+    # awg syncconf принимает stripped-конфиг: без Address/MTU/PostUp/PostDown.
+    sync = ["[Interface]"] + base_if + awg_lines(awg)
+    for peer in peers:
+        sync += [
+            "[Peer]",
+            f"PublicKey = {peer['pubkey']}",
+            f"PresharedKey = {peer['psk']}",
+            f"AllowedIPs = {peer['allowed_ip']}",
+            "PersistentKeepalive = 15",
+        ]
+
+    AWG_DIR.mkdir(parents=True, exist_ok=True)
+    write_atomic(AWG_DIR / "awg0.conf", "\n".join(full) + "\n", 0o600)
+    write_atomic(AWG_DIR / "awg0.sync.conf", "\n".join(sync) + "\n", 0o600)
+
+    if not container_running():
+        print(f"{CONTAINER} не запущен — конфиг подготовлен (peers={len(peers)})")
+        return 0
+
+    last_error = ""
+    for _ in range(5):
+        result = subprocess.run(
+            ["docker", "exec", CONTAINER, "awg", "syncconf", IFACE, "/opt/amnezia/awg/awg0.sync.conf"],
+            capture_output=True, text=True,
+        )
+        if result.returncode == 0:
+            print(f"syncconf OK: peers={len(peers)}")
+            return 0
+        last_error = (result.stderr or result.stdout).strip()
+        time.sleep(1)
+    print(f"syncconf failed: {last_error}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

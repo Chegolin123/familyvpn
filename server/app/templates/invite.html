@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Приглашение — FamilyVPN{% endblock %}
+{% block content %}
+<div class="card narrow center">
+  {% if valid %}
+  <h1>Приглашение в FamilyVPN</h1>
+  {% if label %}<p class="muted">{{ label }}</p>{% endif %}
+  <p>Установите приложение и введите код приглашения:</p>
+  <div class="invite-code" id="code">{{ code }}</div>
+  <p><a class="button primary" href="{{ deep_link }}">Открыть в приложении</a></p>
+  <p>
+    <button type="button" class="small" onclick="navigator.clipboard.writeText('{{ code_raw }}'); this.textContent='Скопировано'">Скопировать код</button>
+  </p>
+  <p class="hint">Если приложение ещё не установлено — установите APK, затем введите код вручную.</p>
+  {% else %}
+  <h1>Приглашение недействительно</h1>
+  <p class="muted">Код использован, отозван или не существует. Попросите владельца создать новое приглашение.</p>
+  {% endif %}
+</div>
+{% endblock %}

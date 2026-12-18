@@ -1,0 +1,116 @@
+{% extends "base.html" %}
+{% block title %}Устройства — FamilyVPN{% endblock %}
+{% block content %}
+<section class="card">
+  <div class="card-head">
+    <h1>Устройства</h1>
+    <span class="muted">{% if status_updated %}Статус сервера: {{ status_updated }}{% else %}Статус сервера ещё не получен{% endif %}</span>
+  </div>
+  {% if devices %}
+  <div class="table-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th>Имя</th><th>IP</th><th>Ключ</th><th>Создано</th><th>Последний запрос</th>
+        <th>Handshake</th><th>Трафик</th><th>Статус</th><th>Действия</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for d in devices %}
+      <tr class="{% if d.revoked_at %}revoked{% endif %}">
+        <td><strong>{{ d.name }}</strong></td>
+        <td><code>{{ d.ip }}</code></td>
+        <td><code title="{{ d.pubkey }}">{{ d.pubkey[:10] }}…</code></td>
+        <td>{{ d.created_at[:16].replace('T', ' ') }}</td>
+        <td>{{ d.last_seen_at[:16].replace('T', ' ') if d.last_seen_at else '—' }}</td>
+        <td>{% if d.status and d.status.last_handshake %}{{ d.status.last_handshake|ts }}{% else %}—{% endif %}</td>
+        <td class="nowrap">{% if d.status %}↓ {{ d.status.rx|bytes }} · ↑ {{ d.status.tx|bytes }}{% else %}—{% endif %}</td>
+        <td>{% if d.revoked_at %}<span class="badge off">отозван</span>{% else %}<span class="badge on">активен</span>{% endif %}</td>
+        <td class="actions">
+          {% if not d.revoked_at %}
+          <form method="post" action="/admin/devices/{{ d.id }}/rotate" onsubmit="return confirm('Перевыпустить PSK для «{{ d.name }}»? Старый профиль перестанет работать, приложение подхватит новый при обновлении.')">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button type="submit">Перевыпустить</button>
+          </form>
+          <form method="post" action="/admin/devices/{{ d.id }}/revoke" onsubmit="return confirm('Отозвать доступ «{{ d.name }}»?')">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button type="submit">Отозвать</button>
+          </form>
+          {% else %}
+          <form method="post" action="/admin/devices/{{ d.id }}/restore">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button type="submit">Вернуть</button>
+          </form>
+          {% endif %}
+          <form method="post" action="/admin/devices/{{ d.id }}/delete" onsubmit="return confirm('Удалить устройство «{{ d.name }}» навсегда?')">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button type="submit" class="danger">Удалить</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">Пока нет устройств. Создайте приглашение ниже и введите код в приложении на телефоне.</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-head"><h1>Приглашения</h1></div>
+  <form method="post" action="/admin/invites/create" class="row-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Кому<input name="label" placeholder="Например: Мама — телефон" maxlength="64"></label>
+    <label>Использований<input type="number" name="max_uses" value="1" min="1" max="50"></label>
+    <button class="primary" type="submit">Создать приглашение</button>
+  </form>
+  {% if invites %}
+  <div class="table-wrap">
+  <table>
+    <thead>
+      <tr><th>Код</th><th>Кому</th><th>Использовано</th><th>Статус</th><th>Ссылка</th><th>Действие</th></tr>
+    </thead>
+    <tbody>
+    {% for i in invites %}
+      <tr class="{% if not i.active %}revoked{% endif %}">
+        <td><code class="code">{{ i.code_fmt }}</code></td>
+        <td>{{ i.label or '—' }}</td>
+        <td>{{ i.used_count }} / {{ i.max_uses }}</td>
+        <td>
+          {% if i.revoked_at %}<span class="badge off">отозвано</span>
+          {% elif i.active %}<span class="badge on">активно</span>
+          {% else %}<span class="badge off">использовано</span>{% endif %}
+        </td>
+        <td><a href="{{ i.url }}">{{ i.url }}</a></td>
+        <td>
+          {% if i.active %}
+          <form method="post" action="/admin/invites/{{ i.id }}/revoke">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button type="submit">Отозвать</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">Приглашений ещё нет.</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-head"><h1>Журнал</h1></div>
+  {% if events %}
+  <ul class="events">
+    {% for e in events %}
+    <li><span class="muted">{{ e.ts[:16].replace('T', ' ') }}</span> <strong>{{ e.kind }}</strong> {{ e.detail }}</li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted">Пусто.</p>
+  {% endif %}
+</section>
+{% endblock %}

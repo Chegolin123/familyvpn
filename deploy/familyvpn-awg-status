@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""FamilyVPN: снять `awg show awg0 dump` у familyvpn-awg и записать shared/status.json.
+
+Ключи в дампе — hex; в API/БД публичные ключи в base64, поэтому конвертируем.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path("/opt/familyvpn")
+OUT = ROOT / "shared" / "status.json"
+CONTAINER = "familyvpn-awg"
+IFACE = "awg0"
+
+
+def to_b64_key(value: str) -> str | None:
+    """`awg show dump` отдаёт ключи в base64 (44 символа); hex тоже принимаем."""
+    text = (value or "").strip()
+    if len(text) == 44 and text.endswith("="):
+        return text
+    try:
+        return base64.b64encode(bytes.fromhex(text)).decode("ascii")
+    except Exception:
+        return None
+
+
+def main() -> int:
+    try:
+        result = subprocess.run(
+            ["docker", "exec", CONTAINER, "awg", "show", IFACE, "dump"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except Exception as exc:  # docker недоступен и т.п.
+        print(f"awg show dump: {exc}", file=sys.stderr)
+        return 0
+    if result.returncode != 0:
+        print(f"awg show dump failed: {result.stderr.strip()}", file=sys.stderr)
+        return 0
+
+    peers: dict[str, dict] = {}
+    for line in result.stdout.splitlines()[1:]:
+        parts = line.split("\t")
+        if len(parts) < 8:
+            continue
+        pubkey = to_b64_key(parts[0])
+        if not pubkey:
+            continue
+        try:
+            handshake = int(parts[4])
+            rx = int(parts[5])
+            tx = int(parts[6])
+        except ValueError:
+            continue
+        endpoint = "" if parts[2] == "(none)" else parts[2]
+        peers[pubkey] = {
+            "last_handshake": handshake,
+            "rx": rx,
+            "tx": tx,
+            "endpoint": endpoint,
+        }
+
+    payload = {
+        "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "peers": peers,
+    }
+    OUT.parent.mkdir(parents=True, exist_ok=True)
+    tmp = OUT.with_name(OUT.name + ".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    os.chmod(tmp, 0o640)
+    os.replace(tmp, OUT)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
