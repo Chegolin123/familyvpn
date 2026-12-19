@@ -3,6 +3,7 @@ package ru.nexgate.vpnapp
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
@@ -30,7 +31,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Контент идёт под системными панелями, экраны сами учитывают отступы (systemBarsPadding).
-        enableEdgeToEdge()
+        // Тема приложения тёмная по умолчанию, поэтому панели тоже тёмные (светлые значки).
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         handleIntent(intent)
         val graph = (application as App).graph
         setContent {

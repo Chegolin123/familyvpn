@@ -28,24 +28,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import ru.nexgate.vpnapp.AppGraph
+import ru.nexgate.vpnapp.BuildConfig
 import ru.nexgate.vpnapp.EnrollOutcome
+import ru.nexgate.vpnapp.data.InviteLink
 
-/** Код приглашения показываем как «XXXX-XXXX»: дефис ставится сам. Сервер принимает код и без него. */
-internal fun formatInviteCode(raw: String): String {
-    val code = raw.uppercase().filter { it.isLetterOrDigit() }.take(8)
-    return if (code.length > 4) "${code.take(4)}-${code.drop(4)}" else code
-}
-
-/** Ошибки сети показываем спокойнее (янтарным): их исправляет повтор, а не новый код. */
+/** Ошибки сети показываем спокойнее (янтарным): их исправляет повтор, а не новая ссылка. */
 private fun isRetryableEnrollError(text: String): Boolean =
     text.startsWith("Нет связи с сервером") || text.startsWith("Слишком много попыток")
 
@@ -55,10 +49,17 @@ fun OnboardingScreen(graph: AppGraph, initialCode: String?, onCodeConsumed: () -
     val clipboard = LocalClipboardManager.current
     val focus = LocalFocusManager.current
     val cs = MaterialTheme.colorScheme
-    var code by rememberSaveable { mutableStateOf(formatInviteCode(initialCode.orEmpty())) }
+
+    // initialCode — токен из deep link/https-ссылки (MainActivity уже распарсил); показываем как ссылку.
+    fun linkFromToken(raw: String?): String =
+        raw?.takeIf { it.isNotBlank() }?.let { value ->
+            InviteLink.extractToken(value)?.let { InviteLink.pageUrl(it, BuildConfig.API_BASE_URL) } ?: value
+        }.orEmpty()
+
+    var linkInput by rememberSaveable { mutableStateOf(linkFromToken(initialCode)) }
     LaunchedEffect(initialCode) {
         if (!initialCode.isNullOrBlank()) {
-            code = formatInviteCode(initialCode!!)
+            linkInput = linkFromToken(initialCode)
             onCodeConsumed()
         }
     }
@@ -69,27 +70,40 @@ fun OnboardingScreen(graph: AppGraph, initialCode: String?, onCodeConsumed: () -
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var pasteHint by remember { mutableStateOf<String?>(null) }
-    val codeReady = code.count { it.isLetterOrDigit() } >= 6
 
-    fun pasteCode() {
-        val pasted = formatInviteCode(clipboard.getText()?.text.orEmpty())
-        if (pasted.count { it.isLetterOrDigit() } >= 6) {
-            code = pasted
+    val token = InviteLink.extractToken(linkInput)
+    val linkLooksWrong = linkInput.isNotBlank() && token == null
+
+    fun applyPasted(raw: String) {
+        val pastedToken = InviteLink.extractToken(raw)
+        if (pastedToken != null) {
+            val trimmed = raw.trim()
+            // Если вставили ссылку — показываем её; если только токен — собираем ссылку-приглашение.
+            linkInput = if (trimmed.contains("://")) {
+                trimmed.take(512)
+            } else {
+                InviteLink.pageUrl(pastedToken, BuildConfig.API_BASE_URL)
+            }
             error = null
             pasteHint = null
             focus.clearFocus()
         } else {
-            pasteHint = "В буфере обмена нет кода. Скопируйте код из сообщения с приглашением и нажмите ещё раз."
+            pasteHint = "В буфере обмена нет ссылки-приглашения. Скопируйте её из сообщения владельца и нажмите ещё раз."
         }
     }
 
+    fun pasteLink() {
+        applyPasted(clipboard.getText()?.text.orEmpty())
+    }
+
     fun submit() {
-        if (busy || !codeReady) return
+        val currentToken = InviteLink.extractToken(linkInput) ?: return
+        if (busy) return
         focus.clearFocus()
         scope.launch {
             busy = true
             error = null
-            when (val result = graph.enroll(code, name)) {
+            when (val result = graph.enroll(currentToken, name)) {
                 is EnrollOutcome.Success -> Unit
                 is EnrollOutcome.Failure -> error = result.message
             }
@@ -100,7 +114,7 @@ fun OnboardingScreen(graph: AppGraph, initialCode: String?, onCodeConsumed: () -
     // Баннер ошибки или крупный системный шрифт удлиняют форму — планета на это время уходит вниз,
     // чтобы не закрывать кнопку и примечание.
     val fontScale = LocalDensity.current.fontScale
-    PlanetStageScreen(planetLift = if (error != null || fontScale > 1.15f) 56.dp else 0.dp) {
+    PlanetStageScreen(planetLift = if (error != null || linkLooksWrong || fontScale > 1.15f) 56.dp else 0.dp) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -111,53 +125,75 @@ fun OnboardingScreen(graph: AppGraph, initialCode: String?, onCodeConsumed: () -
             Text("Семейный VPN", style = MaterialTheme.typography.headlineSmall, color = cs.onBackground)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Введите код из приглашения — приложение сделает всё само.",
+                "Откройте ссылку-приглашение от владельца — приложение подключится само. Ссылку можно и вставить сюда.",
                 style = MaterialTheme.typography.bodyLarge,
                 color = cs.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(24.dp))
 
-            FieldLabel("Код приглашения", Modifier.fillMaxWidth())
+            FieldLabel("Ссылка-приглашение", Modifier.fillMaxWidth())
             AppTextField(
-                value = code,
+                value = linkInput,
                 onValueChange = { value ->
-                    code = formatInviteCode(value)
+                    linkInput = value.take(512)
                     error = null
+                    pasteHint = null
                 },
-                placeholder = "XXXX-XXXX",
+                placeholder = "https://…/invite/…",
                 enabled = !busy,
-                isError = error != null && !isRetryableEnrollError(error!!),
-                textStyle = MaterialTheme.typography.headlineSmall
-                    .merge(TabularNumbers)
-                    .copy(fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp, textAlign = TextAlign.Center),
+                isError = linkLooksWrong || (error != null && !isRetryableEnrollError(error!!)),
+                textStyle = MaterialTheme.typography.bodyLarge,
                 keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Characters,
+                    capitalization = KeyboardCapitalization.None,
                     autoCorrect = false,
-                    keyboardType = KeyboardType.Text,
+                    keyboardType = KeyboardType.Uri,
                     imeAction = ImeAction.Next,
                 ),
                 trailing = {
-                    IconButton(
-                        onClick = {
-                            if (code.isNotEmpty()) {
-                                code = ""
+                    if (linkInput.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                linkInput = ""
                                 error = null
-                            } else {
-                                pasteCode()
-                            }
-                        },
-                        enabled = !busy,
-                    ) {
-                        if (code.isNotEmpty()) {
+                                pasteHint = null
+                            },
+                            enabled = !busy,
+                        ) {
                             Icon(Icons.Outlined.Cancel, contentDescription = "Очистить")
-                        } else {
-                            Icon(Icons.Outlined.ContentPaste, contentDescription = "Вставить код из буфера обмена")
+                        }
+                    } else {
+                        IconButton(onClick = { pasteLink() }, enabled = !busy) {
+                            Icon(
+                                Icons.Outlined.ContentPaste,
+                                contentDescription = "Вставить ссылку из буфера обмена",
+                            )
                         }
                     }
                 },
             )
-            FieldHint(pasteHint ?: "Например: K7MP-2QXR. Код прислал владелец.")
+            val looksWrong = linkLooksWrong
+            val hintText = when {
+                pasteHint != null -> pasteHint!!
+                looksWrong -> "Это не похоже на ссылку-приглашение. Скопируйте ссылку от владельца целиком."
+                token != null && linkInput.isNotBlank() -> "Приглашение распознано — можно подключать."
+                else -> "Ссылка выглядит так: https://…/invite/…"
+            }
+            if (looksWrong) {
+                Text(
+                    hintText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.error,
+                    modifier = Modifier.padding(start = 16.dp, top = 6.dp, end = 16.dp),
+                )
+            } else {
+                Text(
+                    hintText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (token != null && linkInput.isNotBlank()) cs.primary else cs.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 16.dp, top = 6.dp, end = 16.dp),
+                )
+            }
             Spacer(Modifier.height(20.dp))
 
             FieldLabel("Имя устройства", Modifier.fillMaxWidth())
@@ -187,7 +223,7 @@ fun OnboardingScreen(graph: AppGraph, initialCode: String?, onCodeConsumed: () -
                 text = if (busy) "Подключение…" else "Подключить устройство",
                 onClick = { submit() },
                 modifier = Modifier.fillMaxWidth(),
-                enabled = !busy && codeReady,
+                enabled = !busy && token != null,
                 busy = busy,
             )
             Spacer(Modifier.height(12.dp))

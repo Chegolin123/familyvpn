@@ -16,7 +16,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -105,7 +104,7 @@ fun VpnVisualState.tintColor(): Color = when (this) {
 }
 
 @Composable
-internal fun isDarkNow(): Boolean = isSystemInDarkTheme()
+internal fun isDarkNow(): Boolean = LocalFamilyDark.current
 
 /** Фон-небо: вертикальный градиент; в тёмной теме — редкие звёзды, которые едва заметно мерцают. */
 @Composable

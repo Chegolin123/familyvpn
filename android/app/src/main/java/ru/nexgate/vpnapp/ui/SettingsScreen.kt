@@ -138,7 +138,7 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
                 }
                 is RefreshOutcome.Revoked -> Unit
                 is RefreshOutcome.NoToken -> {
-                    message = "Устройство не привязано. Введите код приглашения заново."
+                    message = "Устройство не привязано. Откройте новую ссылку-приглашение."
                     messageKind = BannerKind.Error
                 }
             }
@@ -271,7 +271,7 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
                 Text("Забыть устройство", style = MaterialTheme.typography.titleSmall)
             }
             Text(
-                "Отключит VPN и удалит ключи с этого телефона. Для возврата понадобится новый код приглашения.",
+                "Отключит VPN и удалит ключи с этого телефона. Для возврата понадобится новая ссылка-приглашение.",
                 style = MaterialTheme.typography.bodySmall,
                 color = cs.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -307,7 +307,7 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
             text = {
                 Text(
                     "VPN будет отключён, ключи и настройки удалены с этого телефона. " +
-                        "Чтобы вернуться, понадобится новый код приглашения."
+                        "Чтобы вернуться, понадобится новая ссылка-приглашение."
                 )
             },
             dismissButton = {

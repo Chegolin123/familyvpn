@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Окно запуска: фон совпадает с фоном приложения, системные панели прозрачны (edge-to-edge). -->
-    <style name="Theme.FamilyVpn" parent="android:Theme.Material.Light.NoActionBar">
+    <!-- Окно запуска: фон совпадает с тёмным фоном приложения, системные панели прозрачны (edge-to-edge). -->
+    <style name="Theme.FamilyVpn" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/window_background</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
-        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightStatusBar">false</item>
     </style>
 </resources>

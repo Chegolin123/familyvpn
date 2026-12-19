@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="window_background">#F4F7FB</color>
+    <color name="window_background">#070E1A</color>
     <!-- Фон иконки лаунчера: глубокая «ночная» синь, как небо в тёмной теме. -->
     <color name="ic_launcher_background">#0B1F33</color>
 </resources>

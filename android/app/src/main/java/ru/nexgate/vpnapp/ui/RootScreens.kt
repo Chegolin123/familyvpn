@@ -72,9 +72,9 @@ fun RevokedScreen(graph: AppGraph, reason: String?) {
     val extras = LocalFamilyColors.current
     val cs = MaterialTheme.colorScheme
     val detail = if (reason == "revoked") {
-        "Владелец отозвал доступ этого устройства. Чтобы подключиться снова, попросите у него новый код приглашения."
+        "Владелец отозвал доступ этого устройства. Чтобы подключиться снова, попросите у него новую ссылку-приглашение."
     } else {
-        "Сервер не узнаёт это устройство. Попросите у владельца новый код приглашения и введите его."
+        "Сервер не узнаёт это устройство. Попросите у владельца новую ссылку-приглашение и откройте её."
     }
     // Контент здесь короткий — планете оставляем больше трети экрана.
     PlanetStageScreen(planetRise = 316.dp, planetAlpha = 0.7f) {
@@ -117,7 +117,7 @@ fun RevokedScreen(graph: AppGraph, reason: String?) {
             )
             Spacer(Modifier.height(16.dp))
             Text(
-                "Код выглядит так: XXXX-XXXX",
+                "Ссылка выглядит так: https://…/invite/…",
                 style = MaterialTheme.typography.bodySmall,
                 color = cs.onSurfaceVariant,
                 textAlign = TextAlign.Center,

@@ -1,6 +1,5 @@
 package ru.nexgate.vpnapp.ui
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -250,15 +249,21 @@ private val AppShapes = Shapes(
 /** Стиль для значений, которые меняются: табличные цифры. */
 val TabularNumbers = TextStyle(fontFeatureSettings = Tabular)
 
+/** Принудительный выбор темы: по умолчанию используется тёмная, независимо от системной. */
+val LocalFamilyDark = staticCompositionLocalOf { true }
+
 @Composable
-fun FamilyVpnTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
+fun FamilyVpnTheme(darkTheme: Boolean = true, content: @Composable () -> Unit) {
+    val dark = darkTheme
     MaterialTheme(
         colorScheme = if (dark) DarkScheme else LightScheme,
         typography = AppTypography,
         shapes = AppShapes,
     ) {
-        CompositionLocalProvider(LocalFamilyColors provides if (dark) DarkExtras else LightExtras) {
+        CompositionLocalProvider(
+            LocalFamilyColors provides if (dark) DarkExtras else LightExtras,
+            LocalFamilyDark provides dark,
+        ) {
             Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                 content()
             }

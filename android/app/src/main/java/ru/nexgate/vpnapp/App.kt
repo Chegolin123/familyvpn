@@ -131,8 +131,8 @@ class AppGraph(context: Context) {
     }
 
     private fun enrollError(detail: String): String = when (detail) {
-        "invalid_code" -> "Код приглашения не подходит или отозван"
-        "invite_exhausted" -> "Это приглашение уже использовано — попросите новый код"
+        "invalid_code" -> "Ссылка-приглашение не подходит или уже отозвана"
+        "invite_exhausted" -> "Эта ссылка уже использована — попросите у владельца новую"
         "pubkey_in_use" -> "Устройство с таким ключом уже подключено"
         "too_many_requests" -> "Слишком много попыток. Попробуйте через несколько минут"
         "bad_pubkey" -> "Внутренняя ошибка ключа. Попробуйте ещё раз"

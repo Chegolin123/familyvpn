@@ -38,6 +38,18 @@
                     android:host="enroll"
                     android:scheme="vpnapp" />
             </intent-filter>
+            <!-- Ссылка-приглашение https://nl.nexgate.ru:8443/invite/<токен>: приложение
+                 может открыть её напрямую (выбор «Family VPN» в системном диалоге). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="nl.nexgate.ru"
+                    android:pathPrefix="/invite/"
+                    android:port="8443"
+                    android:scheme="https" />
+            </intent-filter>
         </activity>
 
         <provider
