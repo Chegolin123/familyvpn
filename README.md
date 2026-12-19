@@ -3,8 +3,8 @@
 Отдельный от Telegram-бота продукт: **Android-приложение** + собственный control-plane
 (API + веб-админка) + отдельный серверный контейнер **AmneziaWG 3.1** на NL-VPS.
 
-Владелец не рассылает `.conf`-файлы: приложение само получает профиль по коду
-приглашения, а владелец через веб-админку перевыпускает/отзывает устройства и
+Владелец не рассылает `.conf`-файлы: приложение само получает профиль по
+ссылке-приглашению, а владелец через веб-админку перевыпускает/отзывает устройства и
 централизованно меняет профиль сети (например, список `AllowedIPs` — geo-split
 обновляется у всех без переимпорта файлов). Приватные ключи устройств создаются
 на телефоне и на сервер не уходят.
@@ -20,8 +20,8 @@ android/                 Android-приложение (Kotlin, Jetpack Compose, 
   scripts/release.sh       выпуск версии: bump → git tag/push → assembleDebug → GitHub Release
   THIRD_PARTY_NOTICES.md   лицензии вендоренных компонентов
 server/                  Control-plane: FastAPI + SQLite + Jinja2-админка
-  app/                   api_v1 (enroll/profile), admin (веб-админка), pages (/invite/<code>), peers (peers.json)
-  tests/                 pytest (28 тестов): API, админка/CSRF, валидация AWG 3.1, синк пиров
+  app/                   api_v1 (enroll/profile), admin (веб-админка), pages (/invite/<токен>), peers (peers.json)
+  tests/                 pytest: API, админка/CSRF, валидация AWG 3.1, синк пиров, ссылки-приглашения
   Dockerfile, requirements*.txt
 deploy/                  Артефакты NL-VPS
   docker-compose.yml     API-контейнер (127.0.0.1:8093)
@@ -47,18 +47,21 @@ familyvpn-awg-sync (systemd .path) → awg syncconf → контейнер famil
 
 - **Боевые адреса:** API — `https://nl.nexgate.ru:8443`, админка — `https://nl.nexgate.ru:8443/admin`;
   VPN — `31.76.78.218:27400/udp`, подсеть `10.10.9.0/24` (сервер `.1`, клиенты с `.2`).
-- **Модель данных (SQLite):** `invites` (коды приглашений), `devices` (имя, pubkey, psk, ip,
+- **Модель данных (SQLite):** `invites` (ссылки-приглашения: 20-символьный токен), `devices` (имя, pubkey, psk, ip,
   sha256 токена), `settings` (endpoint/port/dns/mtu/subnet, `awg_json` — параметры AWG 3.1,
   `allowed_ips_json`, `rev`), `events` (журнал).
-- **Enroll:** приложение генерирует X25519-пару локально, отправляет `{code, name, pubkey}` →
-  получает `{token, profile}`. Сервер хранит только `pubkey`, `psk`, `ip` и хэш токена.
+- **Enroll:** приложение генерирует X25519-пару локально, отправляет `{code, name, pubkey}` (в `code` —
+  токен из ссылки-приглашения) → получает `{token, profile}`. Сервер хранит только `pubkey`, `psk`, `ip` и хэш токена.
 - **Профиль:** `GET /api/v1/profile` с `Authorization: Bearer <token>` и `If-None-Match`
   (`ETag: "rev-N"`). При изменении любых настроек сети или перевыпуске `rev` растёт,
   приложение подтягивает профиль и перезапускает туннель с новым PSK/AllowedIPs.
 - **Отзыв:** `revoked_at` у устройства → профиль отвечает `401 {"detail":"revoked"}`,
   пир удаляется из `peers.json` → `awg syncconf` без перезапуска контейнера.
-- **Приглашение:** ссылка `https://nl.nexgate.ru:8443/invite/<код>` или deep link
-  `vpnapp://enroll?code=<код>` (кнопка на странице). Код одноразовый (или до `max_uses`).
+- **Приглашение:** админка создаёт ссылку `https://nl.nexgate.ru:8443/invite/<токен>` (20 символов
+  `A-Z2-9`) и показывает её с кнопкой копирования. Страница-лендинг предлагает «Открыть в приложении»
+  (`vpnapp://enroll?code=<токен>`), «Скопировать ссылку» и «Скачать Family VPN (APK)» (последний
+  GitHub Release). Приложение принимает deep link, https-ссылку `/invite/…` и вставку ссылки в поле
+  «Ссылка-приглашение». Токен одноразовый (или до `max_uses`).
 
 ## Бэкенд: локально
 
@@ -66,7 +69,7 @@ familyvpn-awg-sync (systemd .path) → awg syncconf → контейнер famil
 cd server
 python -m venv .venv
 .venv/Scripts/python -m pip install -r requirements-dev.txt
-.venv/Scripts/python -m pytest -q          # 28 passed
+.venv/Scripts/python -m pytest -q          # зелёный прогон
 # запуск для отладки:
 FAMILYVPN_ADMIN_PASSWORD=... .venv/Scripts/python -m uvicorn app.main:create_app --factory --port 8093
 ```
@@ -152,7 +155,7 @@ curl -s https://nl.nexgate.ru:8443/api/v1/health
   хранятся только токен, ключ и профиль (app-private песочница).
 - Токен устройства хранится на сервере как sha256; в ответе админки и БД PSK не показывается.
 - Админка: пароль из env, подписанная сессия, CSRF-токен в каждой форме.
-- API ограничивает перебор кодов приглашений (30 попыток / 5 мин на IP).
+- API ограничивает перебор токенов приглашений (30 попыток / 5 мин на IP).
 - В `release`-сборке приложения cleartext-трафик выключен, если `API_BASE_URL` — `https://`.
 - Внешние порты: 27400/udp (VPN) и nginx 8443 (API/админка); API-порт 8093 слушает только localhost.
 
