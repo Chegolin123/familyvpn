@@ -17,6 +17,20 @@ internal fun formatBytes(bytes: Long): String {
 
 internal fun formatSpeed(bytesPerSecond: Long): String = "${formatBytes(bytesPerSecond)}/с"
 
+/** Скорость, разложенная на число и единицу: «24» и «МБ/с» — для крупного числа со строчной единицей. */
+internal fun formatSpeedParts(bytesPerSecond: Long): Pair<String, String> {
+    val text = formatSpeed(bytesPerSecond)
+    val index = text.lastIndexOf(' ')
+    return if (index <= 0) text to "" else text.substring(0, index) to text.substring(index + 1)
+}
+
+/** Длительность как на таймере: «00:45:28». Часы не обрезаем, но больше двух цифр не показываем. */
+internal fun formatDuration(ms: Long): String {
+    val total = (ms.coerceAtLeast(0) / 1000).toInt()
+    val hours = (total / 3600) % 100
+    return String.format(Locale.ROOT, "%02d:%02d:%02d", hours, (total / 60) % 60, total % 60)
+}
+
 /** Сколько прошло с момента [epochMs]: коротко и по-русски («только что», «12 сек назад»). */
 internal fun formatAgo(epochMs: Long, now: Long = System.currentTimeMillis()): String {
     val diff = (now - epochMs).coerceAtLeast(0)

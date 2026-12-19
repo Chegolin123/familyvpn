@@ -1,6 +1,9 @@
 package ru.nexgate.vpnapp.ui
 
 import android.graphics.BitmapFactory
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
@@ -10,7 +13,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -20,28 +22,23 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
@@ -52,16 +49,26 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import ru.nexgate.vpnapp.R
 
-/** Доля холста, которую занимает диск планеты; остальное — свечение атмосферы. */
+/** Доля холста, которую занимает диск Земли; остальное — свечение атмосферы. */
 private const val DISK_FRACTION = 0.86f
 
+/** Горизонт Земли на главном экране: насколько диск поднят от нижнего края (доля высоты экрана). */
+internal const val HOME_EARTH_RISE = 0.47f
+
+/** Доля высоты блока выше горизонта, приходящаяся на диск, — там масштаб «дышит» вокруг горизонта. */
+private const val DISK_TOP_ORIGIN = 1f - DISK_FRACTION
+
+/** Насколько Земля больше экрана: как на фото, горизонт — широкая дуга во всю ширину. */
+internal fun earthDiameter(maxWidth: Dp): Dp = (maxWidth * 1.18f).coerceAtMost(640.dp)
+
 /**
- * Планета у нижнего края блока. Снимок — заранее отрендеренный диск Земли (NASA Blue Marble):
- * ночной для тёмной темы, дневной для светлой. Декодируется в фоне и появляется с проявлением.
+ * Земля у нижнего края блока: яркий дневной снимок (NASA Blue Marble) с бирюзовым ободком.
+ * Декодируется в фоне, проявляется с лёгким подъёмом, потом едва заметно «дышит».
+ * Над горизонтом — ореол, цвет и сила которого зависят от состояния VPN.
  *
- * Планета — фон: её верх может выходить за пределы блока, поэтому контент рисуют поверх неё.
+ * Земля — фон: контент рисуют поверх неё.
  *
- * @param diameter диаметр диска; по умолчанию — 86% ширины блока (не шире 480 dp)
+ * @param diameter диаметр диска; по умолчанию — шире экрана (широкая дуга горизонта)
  * @param rise насколько верхний край диска поднимается над нижним краем блока
  */
 @Composable
@@ -72,32 +79,52 @@ fun PlanetBackdrop(
     rise: Dp? = null,
     planetAlpha: Float = 1f,
 ) {
-    val dark = isSystemInDarkTheme()
     val context = LocalContext.current
     val extras = LocalFamilyColors.current
-    val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = dark) {
+    val bitmap by produceState<ImageBitmap?>(initialValue = null) {
         value = withContext(Dispatchers.IO) {
-            val res = if (dark) R.drawable.planet_night else R.drawable.planet_day
-            BitmapFactory.decodeResource(context.resources, res)?.asImageBitmap()
+            BitmapFactory.decodeResource(context.resources, R.drawable.planet_day)?.asImageBitmap()
         }
     }
-    val fade = animateFloatAsState(if (bitmap != null) planetAlpha else 0f, tween(450), label = "planetFade")
+    val fade = animateFloatAsState(if (bitmap != null) planetAlpha else 0f, tween(700), label = "planetFade")
 
-    // Ореол над планетой: ровный, когда защищено; пульсирует, пока идёт подключение.
-    val aura: State<Float> = if (state == VpnVisualState.Connecting) {
-        rememberInfiniteTransition(label = "aura").animateFloat(
-            initialValue = 0.30f,
-            targetValue = 0.85f,
-            animationSpec = infiniteRepeatable(tween(1100), RepeatMode.Reverse),
-            label = "auraValue",
-        )
-    } else {
-        rememberUpdatedState(if (state == VpnVisualState.Protected) 0.75f else 0f)
+    // Медленное дыхание: подъём на пару dp и растяжение на ~1% вокруг горизонта (горизонт остаётся на месте).
+    val motion = rememberInfiniteTransition(label = "planet")
+    val drift = motion.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(7500, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "drift",
+    )
+    val slowPulse = motion.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(4200, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "slowPulse",
+    )
+    val fastPulse = motion.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
+        label = "fastPulse",
+    )
+
+    // Ореол над горизонтом: зелёный у защищённой Земли, янтарный при потере связи, спокойный в покое.
+    val auraColor by animateColorAsState(
+        targetValue = if (state == VpnVisualState.Stale) extras.warnText else extras.aura,
+        animationSpec = tween(600),
+        label = "auraColor",
+    )
+    val auraStrength: Float = when (state) {
+        VpnVisualState.Protected -> 0.50f + 0.18f * slowPulse.value
+        VpnVisualState.Connecting -> 0.38f + 0.55f * fastPulse.value
+        VpnVisualState.Stale -> 0.42f
+        VpnVisualState.Off -> 0.30f
     }
 
     BoxWithConstraints(modifier) {
-        val disk = diameter ?: minOf(maxWidth, 480.dp) * 0.86f
-        val diskRise = rise ?: disk * 1.09f
+        val disk = diameter ?: earthDiameter(maxWidth)
+        val diskRise = rise ?: (disk * 0.93f)
         val canvas = disk / DISK_FRACTION
         // Поля холста вокруг диска — свечение атмосферы.
         val margin = (canvas - disk) / 2
@@ -106,22 +133,22 @@ fun PlanetBackdrop(
         val canvasLeft = (maxWidth - canvas) / 2
 
         Box(Modifier.fillMaxSize()) {
+            // Ореол — широкий, прижатый к дуге горизонта.
             Canvas(Modifier.matchParentSize()) {
-                val a = aura.value
-                if (a > 0.01f) {
-                    val center = Offset(size.width / 2f, diskTop.toPx() + disk.toPx() * 0.06f)
-                    val radius = disk.toPx() * 0.80f
+                val center = Offset(size.width / 2f, diskTop.toPx() + disk.toPx() * 0.10f)
+                val radiusX = disk.toPx() * 1.02f
+                val radiusY = disk.toPx() * 0.60f
+                withTransform({ scale(1f, radiusY / radiusX, pivot = center) }) {
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colors = listOf(
-                                extras.aura.copy(alpha = a * 0.30f),
-                                extras.aura.copy(alpha = a * 0.12f),
-                                Color.Transparent,
-                            ),
+                            0f to auraColor.copy(alpha = auraStrength * 0.42f),
+                            0.42f to auraColor.copy(alpha = auraStrength * 0.20f),
+                            0.78f to auraColor.copy(alpha = auraStrength * 0.05f),
+                            1f to Color.Transparent,
                             center = center,
-                            radius = radius,
+                            radius = radiusX,
                         ),
-                        radius = radius,
+                        radius = radiusX,
                         center = center,
                     )
                 }
@@ -134,7 +161,17 @@ fun PlanetBackdrop(
                             bitmap = bmp,
                             contentDescription = null,
                             contentScale = ContentScale.FillWidth,
-                            modifier = Modifier.fillMaxSize().alpha(fade.value),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .alpha(fade.value)
+                                .graphicsLayer {
+                                    // Проявление: поднимается на 12 dp, пока не станет видимой.
+                                    translationY = (1f - fade.value) * 12.dp.toPx() - 4.dp.toPx() * drift.value
+                                    val breath = 1f + 0.012f * drift.value
+                                    scaleX = breath
+                                    scaleY = breath
+                                    transformOrigin = TransformOrigin(0.5f, DISK_TOP_ORIGIN)
+                                },
                         )
                     }
                 },
@@ -146,17 +183,31 @@ fun PlanetBackdrop(
                     image?.place(canvasLeft.roundToPx(), canvasTop.roundToPx())
                 }
             }
+            // Затемнение к низу: нижние подписи читаются поверх Земли, диск растворяется в фоне.
+            Canvas(Modifier.matchParentSize()) {
+                val top = size.height * 0.58f
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.45f to extras.scrim.copy(alpha = 0.12f),
+                        1f to extras.scrim.copy(alpha = 0.88f),
+                        startY = top,
+                        endY = size.height,
+                    ),
+                    topLeft = Offset(0f, top),
+                    size = Size(size.width, size.height - top),
+                )
+            }
         }
     }
 }
 
 /**
- * Экран с небом и планетой внизу: контент прокручивается поверх планеты.
- * Внизу контента зарезервировано место высотой [stageHeight], чтобы планета не закрывала важное.
+ * Экран с небом и Землёй внизу: контент прокручивается поверх фона.
+ * Внизу контента зарезервировано место высотой [stageHeight], чтобы Земля не закрывала важное.
  *
- * @param planetRise насколько планета поднимается от нижнего края; по умолчанию — треть экрана
- *   (не выше 274 dp), чтобы на больших экранах длинные формы помещались над ней
- * @param planetLift насколько опустить планету, когда контент стал выше (например, появилась ошибка)
+ * @param planetRise насколько Земля поднимается от нижнего края; по умолчанию — меньше трети экрана
+ * @param planetLift насколько опустить Землю, когда контент стал выше (ошибка, крупный шрифт)
  */
 @Composable
 fun PlanetStageScreen(
@@ -168,12 +219,14 @@ fun PlanetStageScreen(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     BoxWithConstraints(modifier.fillMaxSize()) {
-        val lift by animateDpAsState(planetLift, tween(220), label = "planetLift")
+        val lift by animateDpAsState(planetLift, tween(260, easing = FastOutSlowInEasing), label = "planetLift")
+        val disk = earthDiameter(maxWidth)
         val rise = (planetRise ?: (maxHeight * 0.30f).coerceAtMost(274.dp)) - lift
         SkyBackdrop(Modifier.matchParentSize())
         PlanetBackdrop(
             state = VpnVisualState.Off,
             modifier = Modifier.matchParentSize(),
+            diameter = disk,
             rise = rise,
             planetAlpha = planetAlpha,
         )
@@ -187,26 +240,6 @@ fun PlanetStageScreen(
         ) {
             content()
             Spacer(Modifier.height(stageHeight))
-        }
-    }
-}
-
-/** Декоративная квадратная иконка в карточках и строках. */
-@Composable
-fun IconBadge(icon: ImageVector, modifier: Modifier = Modifier, size: Dp = 44.dp, tint: Color? = null) {
-    val cs = MaterialTheme.colorScheme
-    Surface(
-        modifier = modifier.size(size),
-        shape = RoundedCornerShape(size / 3),
-        color = cs.surfaceContainerHigh,
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                icon,
-                contentDescription = null,
-                tint = tint ?: cs.onSurfaceVariant,
-                modifier = Modifier.size(size * 0.5f),
-            )
         }
     }
 }

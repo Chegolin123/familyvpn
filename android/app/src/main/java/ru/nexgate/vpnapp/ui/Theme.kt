@@ -61,7 +61,7 @@ private val LightScheme = lightColorScheme(
 
 private val DarkScheme = darkColorScheme(
     primary = Color(0xFF23D186),
-    onPrimary = Color(0xFF062015),
+    onPrimary = Color(0xFF04211A),
     primaryContainer = Color(0xFF0F3D2A),
     onPrimaryContainer = Color(0xFFA9F5D0),
     secondary = Color(0xFF9CC3FF),
@@ -74,27 +74,30 @@ private val DarkScheme = darkColorScheme(
     onTertiaryContainer = Color(0xFFD6E6FF),
     error = Color(0xFFFFB4AB),
     onError = Color(0xFF690005),
-    errorContainer = Color(0xFF93000A),
+    errorContainer = Color(0xFF8C1D18),
     onErrorContainer = Color(0xFFFFDAD6),
-    background = Color(0xFF070E1A),
-    onBackground = Color(0xFFE5ECF5),
-    surface = Color(0xFF0C1522),
-    onSurface = Color(0xFFE5ECF5),
-    surfaceVariant = Color(0xFF1B2636),
-    onSurfaceVariant = Color(0xFFA9B2BF),
-    surfaceContainerLowest = Color(0xFF040A13),
-    surfaceContainerLow = Color(0xFF0A111D),
-    surfaceContainer = Color(0xFF121C2B),
-    surfaceContainerHigh = Color(0xFF1B2636),
-    surfaceContainerHighest = Color(0xFF243041),
-    outline = Color(0xFF758193),
-    outlineVariant = Color(0xFF2A3647),
-    inverseSurface = Color(0xFFE5ECF5),
-    inverseOnSurface = Color(0xFF0F1B2C),
+    background = Color(0xFF030708),
+    onBackground = Color(0xFFEAF1F0),
+    surface = Color(0xFF0B1213),
+    onSurface = Color(0xFFEAF1F0),
+    surfaceVariant = Color(0xFF172123),
+    onSurfaceVariant = Color(0xFFA3B2B1),
+    surfaceContainerLowest = Color(0xFF020607),
+    surfaceContainerLow = Color(0xFF070D0E),
+    surfaceContainer = Color(0xFF0F1618),
+    surfaceContainerHigh = Color(0xFF172123),
+    surfaceContainerHighest = Color(0xFF202C2F),
+    outline = Color(0xFF6E7D7D),
+    outlineVariant = Color(0xFF1E2A2C),
+    inverseSurface = Color(0xFFEAF1F0),
+    inverseOnSurface = Color(0xFF0F1B1C),
     inversePrimary = Color(0xFF00854F),
 )
 
-/** Роли, которых нет в Material ColorScheme: состояние «внимание», небо и «стекло» поверх планеты. */
+/**
+ * Роли, которых нет в Material ColorScheme: состояние «внимание», небо, «стекло» поверх Земли,
+ * кнопка подключения (у неё свой зелёный — как на фото-референсе) и маячок на глобусе.
+ */
 data class FamilyColors(
     val safeText: Color,
     val warnText: Color,
@@ -108,6 +111,11 @@ data class FamilyColors(
     val glassBorder: Color,
     val aura: Color,
     val stars: Boolean,
+    val hero: Color,
+    val heroOn: Color,
+    val heroGlow: Color,
+    val beacon: Color,
+    val scrim: Color,
 )
 
 private val LightExtras = FamilyColors(
@@ -123,21 +131,32 @@ private val LightExtras = FamilyColors(
     glassBorder = Color(0xFFFFFFFF),
     aura = Color(0xFF22B573),
     stars = false,
+    hero = Color(0xFF00854F),
+    heroOn = Color(0xFFFFFFFF),
+    heroGlow = Color(0xFF22B573),
+    beacon = Color(0xFF006B40),
+    scrim = Color(0xFFDCE8F5),
 )
 
 private val DarkExtras = FamilyColors(
     safeText = Color(0xFF4EEB9D),
     warnText = Color(0xFFF5C04E),
-    warnContainer = Color(0xFF3A2A0A),
+    warnContainer = Color(0xFF32240A),
     onWarnContainer = Color(0xFFFFE2A8),
-    skyTop = Color(0xFF060B15),
-    skyMid = Color(0xFF0A1322),
-    skyBottom = Color(0xFF0E2030),
-    glass = Color(0xFF0C1522),
-    glassAlpha = 0.92f,
+    skyTop = Color(0xFF010203),
+    skyMid = Color(0xFF04090A),
+    skyBottom = Color(0xFF020607),
+    glass = Color(0xFF0E1719),
+    glassAlpha = 0.66f,
     glassBorder = Color(0xFFFFFFFF),
-    aura = Color(0xFF3CDE93),
+    aura = Color(0xFF35D6A0),
     stars = true,
+    // Зелёный кнопки — как на фото (#43A566); с белым Bold-текстом контраст ≥ 3:1 (крупный текст).
+    hero = Color(0xFF3EA167),
+    heroOn = Color(0xFFF4FFF9),
+    heroGlow = Color(0xFF46D69C),
+    beacon = Color(0xFFFFFFFF),
+    scrim = Color(0xFF010303),
 )
 
 val LocalFamilyColors = staticCompositionLocalOf { DarkExtras }

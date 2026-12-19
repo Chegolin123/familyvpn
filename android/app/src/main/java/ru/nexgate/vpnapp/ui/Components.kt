@@ -1,6 +1,8 @@
 package ru.nexgate.vpnapp.ui
 
-import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
@@ -36,7 +38,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -56,6 +57,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,13 +68,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -85,6 +91,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.sin
 
 /** Состояние VPN для отрисовки. Вычисляется на главном экране из state VpnManager и handshake. */
 enum class VpnVisualState { Off, Connecting, Protected, Stale }
@@ -100,24 +107,39 @@ fun VpnVisualState.tintColor(): Color = when (this) {
 @Composable
 internal fun isDarkNow(): Boolean = isSystemInDarkTheme()
 
-/** Фон-небо: вертикальный градиент; в тёмной теме — редкие статичные звёзды. */
+/** Фон-небо: вертикальный градиент; в тёмной теме — редкие звёзды, которые едва заметно мерцают. */
 @Composable
 fun SkyBackdrop(modifier: Modifier = Modifier) {
     val extras = LocalFamilyColors.current
+    val twinkle: State<Float> = if (extras.stars) {
+        rememberInfiniteTransition(label = "sky").animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * Math.PI).toFloat(),
+            animationSpec = infiniteRepeatable(tween(7000, easing = LinearEasing), RepeatMode.Restart),
+            label = "twinkle",
+        )
+    } else {
+        rememberUpdatedState(0f)
+    }
     Canvas(modifier) {
         drawRect(Brush.verticalGradient(listOf(extras.skyTop, extras.skyMid, extras.skyBottom)))
         if (extras.stars) {
-            // Детерминированный «случай»: звёзды не меняются между кадрами.
+            // Детерминированный «случай»: положение звёзд не меняется между кадрами, мерцает только яркость.
             var seed = 20261218
             fun rnd(): Float {
                 seed = seed * 1664525 + 1013904223
                 return ((seed ushr 16) and 0xFFFF).toFloat() / 65535f
             }
-            repeat(44) {
+            val phase = twinkle.value
+            repeat(34) {
                 val x = rnd() * size.width
-                val y = rnd() * size.height * 0.40f
-                val r = (0.6f + rnd() * 0.9f).dp.toPx()
-                drawCircle(Color.White.copy(alpha = 0.14f + rnd() * 0.30f), radius = r, center = Offset(x, y))
+                val y = rnd() * size.height * 0.46f
+                val r = (0.5f + rnd() * 0.8f).dp.toPx()
+                val base = 0.10f + rnd() * 0.24f
+                val amp = 0.05f + rnd() * 0.16f
+                val offset = rnd() * 6.28f
+                val alpha = (base + amp * kotlin.math.sin(phase + offset)).coerceIn(0f, 0.6f)
+                drawCircle(Color.White.copy(alpha = alpha), radius = r, center = Offset(x, y))
             }
         }
     }
@@ -233,75 +255,12 @@ fun GlassCard(
     }
 }
 
-/** Плитка статистики: подпись, крупное табличное значение с единицей и строка-пояснение. */
-@Composable
-fun StatTile(
-    icon: ImageVector,
-    label: String,
-    value: String,
-    unit: String,
-    caption: String,
-    active: Boolean,
-    modifier: Modifier = Modifier,
-    compact: Boolean = false,
-) {
-    val cs = MaterialTheme.colorScheme
-    val dark = isDarkNow()
-    val valueColor = if (active) cs.onSurface else cs.onSurfaceVariant
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(20.dp),
-        color = (if (dark) cs.surfaceContainer else Color.White).copy(alpha = if (dark) 0.90f else 0.94f),
-    ) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = if (compact) 10.dp else 14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    icon,
-                    contentDescription = null,
-                    tint = if (active) cs.primary else cs.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(label, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
-            }
-            Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
-            Row {
-                Text(
-                    value,
-                    style = MaterialTheme.typography.displaySmall.copy(fontSize = 24.sp, lineHeight = 28.sp),
-                    color = valueColor,
-                    modifier = Modifier.alignByBaseline(),
-                )
-                Spacer(Modifier.width(5.dp))
-                Text(
-                    unit,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = valueColor,
-                    modifier = Modifier.alignByBaseline(),
-                )
-            }
-            Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
-            Text(caption, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1)
-        }
-    }
-}
-
-/** Небольшая метка-«пилюля»: например, состояние связи на карточке сервера. */
-@Composable
-fun PillLabel(text: String, container: Color, content: Color, modifier: Modifier = Modifier) {
-    Surface(modifier, shape = CircleShape, color = container, contentColor = content) {
-        Text(
-            text,
-            style = MaterialTheme.typography.labelMedium,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-        )
-    }
-}
-
 /**
- * Главная кнопка подключения: пилюля с мягким ореолом. Ореол ровный, когда защищено,
- * пульсирует, пока идёт подключение, и исчезает, когда VPN выключен.
+ * Главная кнопка подключения — зелёная пилюля с мягким ореолом, как на фото-референсе.
+ * Ореол дышит, когда защищено, пульсирует при подключении (и по кнопке бежит блик),
+ * гаснет, когда VPN выключен; при смене состояния кнопка делает лёгкий «поп».
+ *
+ * @param onPillBottom нижний край пилюли в координатах экрана (для пунктира к точке на Земле)
  */
 @Composable
 fun HeroButton(
@@ -311,77 +270,117 @@ fun HeroButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
+    onPillBottom: ((Float) -> Unit)? = null,
 ) {
-    val cs = MaterialTheme.colorScheme
-    val accent = LocalFamilyColors.current.aura
+    val extras = LocalFamilyColors.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val scale = animateFloatAsState(
-        targetValue = if (pressed) 0.96f else 1f,
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMediumLow),
+    val pressScale = animateFloatAsState(
+        targetValue = if (pressed) 0.955f else 1f,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow),
         label = "press",
     )
+    // «Поп» при смене состояния: заметнее всего — когда подключение удалось.
+    val pop = remember { Animatable(1f) }
+    var prevState by remember { mutableStateOf(state) }
+    LaunchedEffect(state) {
+        if (state != prevState) {
+            val target = when (state) {
+                VpnVisualState.Protected -> 1.06f
+                VpnVisualState.Connecting -> 1.03f
+                VpnVisualState.Off, VpnVisualState.Stale -> 0.96f
+            }
+            pop.snapTo(target)
+            pop.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMediumLow))
+            prevState = state
+        }
+    }
     var pill by remember { mutableStateOf(IntSize.Zero) }
 
-    // Бесконечная анимация живёт только пока идёт подключение — в покое ничего не перерисовывается.
-    val pulse: State<Float> = if (state == VpnVisualState.Connecting) {
-        rememberInfiniteTransition(label = "pulse").animateFloat(
-            initialValue = 0.35f,
-            targetValue = 0.85f,
-            animationSpec = infiniteRepeatable(tween(850, easing = LinearOutSlowInEasing), RepeatMode.Reverse),
-            label = "pulseValue",
-        )
-    } else {
-        rememberUpdatedState(if (state == VpnVisualState.Protected) 0.42f else 0f)
-    }
+    val motion = rememberInfiniteTransition(label = "hero")
+    val slow = motion.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(3200, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "heroSlow",
+    )
+    val fast = motion.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(850, easing = LinearEasing), RepeatMode.Reverse),
+        label = "heroFast",
+    )
+    val sweep = motion.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1600, easing = LinearEasing), RepeatMode.Restart),
+        label = "sweep",
+    )
 
-    // На низком экране пилюля чуть ниже, но всё ещё крупная тач-зона; ореолу хватает 14 dp с каждой стороны.
-    val pillHeight = if (compact) 60.dp else 68.dp
+    val glowStrength: Float = when (state) {
+        VpnVisualState.Protected -> 0.58f + 0.14f * slow.value
+        VpnVisualState.Connecting -> 0.50f + 0.50f * fast.value
+        VpnVisualState.Stale -> 0.34f
+        VpnVisualState.Off -> 0f
+    }
+    val glowColor = if (state == VpnVisualState.Stale) extras.warnText else extras.heroGlow
+
+    // Как на фото: кнопка невысокая, ореол — широкий и мягкий; в компактном режиме он уже.
+    val pillHeight = if (compact) 48.dp else 50.dp
+    val haloPad = if (compact) 30.dp else 44.dp
+    val shape = CircleShape
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(pillHeight + if (compact) 28.dp else 48.dp)
-            .drawBehind { drawHalo(accent, pill, pulse.value) },
+            .height(pillHeight + haloPad * 2)
+            .drawBehind { drawHalo(glowColor, pill, glowStrength, haloPad) },
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            onClick = onClick,
-            enabled = enabled,
-            shape = CircleShape,
-            color = cs.primary,
-            interactionSource = interaction,
+        Box(
             modifier = Modifier
-                .widthIn(min = 224.dp)
-                .height(pillHeight)
                 .onSizeChanged { pill = it }
+                .onGloballyPositioned { coords -> onPillBottom?.invoke(coords.boundsInRoot().bottom) }
                 .graphicsLayer {
-                    scaleX = scale.value
-                    scaleY = scale.value
+                    val s = pressScale.value * pop.value
+                    scaleX = s
+                    scaleY = s
                 },
+            contentAlignment = Alignment.Center,
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 28.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
+            Surface(
+                onClick = onClick,
+                enabled = enabled,
+                shape = shape,
+                color = extras.hero,
+                contentColor = extras.heroOn,
+                interactionSource = interaction,
+                modifier = Modifier
+                    .widthIn(min = 176.dp)
+                    .height(pillHeight),
             ) {
-                if (state == VpnVisualState.Connecting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.5.dp,
-                        color = cs.onPrimary,
-                        trackColor = cs.onPrimary.copy(alpha = 0.22f),
+                Box(Modifier.padding(horizontal = 30.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        text,
+                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp, fontWeight = FontWeight.Bold),
+                        color = extras.heroOn.copy(alpha = if (enabled) 1f else 0.72f),
+                        maxLines = 1,
                     )
-                    Spacer(Modifier.width(12.dp))
-                } else {
-                    Icon(
-                        Icons.Filled.PowerSettingsNew,
-                        contentDescription = null,
-                        tint = cs.onPrimary,
-                        modifier = Modifier.size(24.dp),
-                    )
-                    Spacer(Modifier.width(10.dp))
                 }
-                Text(text, style = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp), color = cs.onPrimary)
+            }
+            // Блик, пробегающий по пилюле, пока идёт подключение.
+            if (state == VpnVisualState.Connecting) {
+                Canvas(Modifier.matchParentSize().clip(shape)) {
+                    val band = size.width * 0.40f
+                    val x = -band + (size.width + band * 2f) * sweep.value
+                    drawRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.22f), Color.Transparent),
+                            start = Offset(x, 0f),
+                            end = Offset(x + band, size.height),
+                        ),
+                        size = size,
+                    )
+                }
             }
         }
     }
@@ -391,20 +390,21 @@ fun HeroButton(
  * Мягкий ореол вокруг пилюли: радиальный градиент, сжатый по вертикали до пропорций кнопки.
  * Градиент вместо вложенных фигур — свечение затухает без ступенек.
  */
-private fun DrawScope.drawHalo(accent: Color, pill: IntSize, strength: Float) {
+private fun DrawScope.drawHalo(accent: Color, pill: IntSize, strength: Float, spread: Dp) {
     if (strength <= 0f || pill == IntSize.Zero) return
-    val spread = 36.dp.toPx()
+    val spreadPx = spread.toPx()
     val w = pill.width.toFloat()
     val h = pill.height.toFloat()
     val center = Offset(size.width / 2f, size.height / 2f)
-    val radius = w / 2f + spread
+    val radius = w / 2f + spreadPx
     withTransform({
-        scale(1f, (h / 2f + spread) / radius, pivot = center)
+        scale(1f, (h / 2f + spreadPx) / radius, pivot = center)
     }) {
         drawCircle(
             brush = Brush.radialGradient(
-                0f to accent.copy(alpha = strength * 0.55f),
-                0.70f to accent.copy(alpha = strength * 0.26f),
+                0f to accent.copy(alpha = strength * 0.72f),
+                0.50f to accent.copy(alpha = strength * 0.36f),
+                0.82f to accent.copy(alpha = strength * 0.12f),
                 1f to accent.copy(alpha = 0f),
                 center = center,
                 radius = radius,
@@ -412,6 +412,52 @@ private fun DrawScope.drawHalo(accent: Color, pill: IntSize, strength: Float) {
             radius = radius,
             center = center,
         )
+    }
+}
+
+/**
+ * Индикатор связи в четыре полоски: все горят — «на связи», одна янтарная — нет связи,
+ * при подключении по полоскам пробегает волна.
+ */
+@Composable
+fun SignalBars(state: VpnVisualState, modifier: Modifier = Modifier) {
+    val extras = LocalFamilyColors.current
+    val color = when (state) {
+        VpnVisualState.Protected -> extras.safeText
+        VpnVisualState.Stale -> extras.warnText
+        VpnVisualState.Connecting -> extras.heroGlow
+        VpnVisualState.Off -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val wave by if (state == VpnVisualState.Protected || state == VpnVisualState.Connecting) {
+        rememberInfiniteTransition(label = "bars").animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * Math.PI).toFloat(),
+            animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart),
+            label = "barsWave",
+        )
+    } else {
+        rememberUpdatedState(0f)
+    }
+    Canvas(modifier.size(width = 18.dp, height = 15.dp)) {
+        val bars = 4
+        val gap = 2.dp.toPx()
+        val bw = (size.width - gap * (bars - 1)) / bars
+        val maxH = size.height
+        for (i in 0 until bars) {
+            val full = maxH * (i + 1) / bars
+            val level: Float = when (state) {
+                VpnVisualState.Protected -> 0.70f + 0.30f * (0.5f + 0.5f * sin(wave - i * 0.7f))
+                VpnVisualState.Connecting -> 0.25f + 0.75f * (0.5f + 0.5f * sin(wave - i * 0.8f))
+                VpnVisualState.Stale -> if (i == 0) 1f else 0.22f
+                VpnVisualState.Off -> 0.22f
+            }
+            drawRoundRect(
+                color = color.copy(alpha = level),
+                topLeft = Offset(i * (bw + gap), maxH - full),
+                size = Size(bw, full),
+                cornerRadius = CornerRadius(bw / 2f, bw / 2f),
+            )
+        }
     }
 }
 
