@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -48,6 +49,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.rounded.ArrowDownward
@@ -119,7 +121,12 @@ private const val SLOW_CONNECT_TEXT =
         "отмените и подключитесь ещё раз."
 
 @Composable
-fun HomeScreen(graph: AppGraph, profile: VpnProfile?, onOpenSettings: () -> Unit) {
+fun HomeScreen(
+    graph: AppGraph,
+    profile: VpnProfile?,
+    onOpenSettings: () -> Unit,
+    onOpenChat: () -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
@@ -129,6 +136,21 @@ fun HomeScreen(graph: AppGraph, profile: VpnProfile?, onOpenSettings: () -> Unit
     var txSpeed by remember { mutableStateOf(0L) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    // Непрочитанное в семейном чате — бейдж на кнопке чата в топбаре. Экран чата в этот
+    // момент не в композиции, поэтому опрос раз в 30 c лёгкий (limit=1, только счётчик).
+    var chatUnread by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val token = graph.store.token
+            if (!token.isNullOrBlank()) {
+                val result = withContext(Dispatchers.IO) { graph.api.chatPage(token, limit = 1) }
+                if (result is ru.nexgate.vpnapp.data.ChatPageResult.Success) {
+                    chatUnread = result.page.unreadCount
+                }
+            }
+            delay(30_000)
+        }
+    }
     // Пользователь нажал «Отменить», пока шло долгое подключение: после обновления профиля не запускаем туннель.
     var cancelRequested by remember { mutableStateOf(false) }
     // Текст баннера сохраняется на время анимации исчезновения — баннер уходит плавно, а не мигает.
@@ -260,6 +282,8 @@ fun HomeScreen(graph: AppGraph, profile: VpnProfile?, onOpenSettings: () -> Unit
                     state = state,
                     compact = compact,
                     onOpenSettings = onOpenSettings,
+                    onOpenChat = onOpenChat,
+                    chatUnread = chatUnread,
                     modifier = Modifier.statusBarsPadding(),
                 )
             },
@@ -379,6 +403,8 @@ private fun HomeTopBar(
     state: VpnVisualState,
     compact: Boolean,
     onOpenSettings: () -> Unit,
+    onOpenChat: () -> Unit,
+    chatUnread: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -415,6 +441,43 @@ private fun HomeTopBar(
             }
         }
         Spacer(Modifier.width(8.dp))
+        // Семейный чат — одной кнопкой рядом с настройками; красная точка-счётчик, если есть непрочитанное.
+        Box {
+            Surface(
+                onClick = onOpenChat,
+                shape = CircleShape,
+                color = cs.surfaceContainerHigh.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = if (isDarkNow()) 0.10f else 0.70f)),
+                modifier = Modifier.size(if (compact) 44.dp else 48.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Outlined.ChatBubbleOutline,
+                        contentDescription = "Семейный чат",
+                        tint = cs.onSurface,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+            if (chatUnread > 0) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 3.dp, top = 3.dp)
+                        .sizeIn(minWidth = 20.dp, minHeight = 20.dp)
+                        .background(Color(0xFFE5484D), CircleShape)
+                        .padding(horizontal = 5.dp),
+                ) {
+                    Text(
+                        text = if (chatUnread > 99) "99+" else chatUnread.toString(),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.width(10.dp))
         Surface(
             onClick = onOpenSettings,
             shape = CircleShape,

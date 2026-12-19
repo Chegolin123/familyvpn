@@ -53,6 +53,40 @@ CREATE TABLE IF NOT EXISTS events (
     kind TEXT NOT NULL,
     detail TEXT NOT NULL DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id INTEGER NOT NULL REFERENCES devices(id),
+    author_name TEXT NOT NULL,
+    text TEXT NOT NULL DEFAULT '',
+    reply_to_id INTEGER REFERENCES chat_messages(id),
+    edited_at TEXT,
+    deleted_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_messages_updated ON chat_messages(updated_at);
+
+CREATE TABLE IF NOT EXISTS chat_reactions (
+    message_id INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+    device_id INTEGER NOT NULL REFERENCES devices(id),
+    emoji TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (message_id, device_id, emoji)
+);
+
+CREATE TABLE IF NOT EXISTS chat_reads (
+    device_id INTEGER PRIMARY KEY REFERENCES devices(id),
+    last_read_id INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS chat_typing (
+    device_id INTEGER PRIMARY KEY REFERENCES devices(id),
+    typing_until TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 

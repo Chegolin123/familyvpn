@@ -36,20 +36,25 @@ import kotlinx.coroutines.launch
 import ru.nexgate.vpnapp.AppGraph
 import ru.nexgate.vpnapp.data.VpnProfile
 
+private enum class MainDestination { Home, Settings, Chat }
+
 @Composable
 fun MainContent(graph: AppGraph, profile: VpnProfile?) {
-    var showSettings by rememberSaveable { mutableStateOf(false) }
-    BackHandler(enabled = showSettings) { showSettings = false }
-    // Настройки выезжают справа и уезжают обратно — направление как в обычной навигации «вглубь/назад».
+    var destination by rememberSaveable { mutableStateOf(MainDestination.Home) }
+    BackHandler(enabled = destination != MainDestination.Home) {
+        destination = MainDestination.Home
+    }
+    // Экраны «вглубь» (настройки, чат) выезжают справа и уезжают обратно — как в обычной навигации.
     AnimatedContent(
-        targetState = showSettings,
+        targetState = destination,
         transitionSpec = {
-            val enter = if (targetState) {
+            val forward = targetState != MainDestination.Home
+            val enter = if (forward) {
                 slideInHorizontally(tween(260)) { it } + fadeIn(tween(200))
             } else {
                 slideInHorizontally(tween(260)) { -it / 4 } + fadeIn(tween(200))
             }
-            val exit = if (targetState) {
+            val exit = if (forward) {
                 slideOutHorizontally(tween(200)) { -it / 4 } + fadeOut(tween(160))
             } else {
                 slideOutHorizontally(tween(200)) { it } + fadeOut(tween(160))
@@ -57,11 +62,23 @@ fun MainContent(graph: AppGraph, profile: VpnProfile?) {
             enter togetherWith exit
         },
         label = "main",
-    ) { settings ->
-        if (settings) {
-            SettingsScreen(graph = graph, onBack = { showSettings = false })
-        } else {
-            HomeScreen(graph = graph, profile = profile, onOpenSettings = { showSettings = true })
+    ) { current ->
+        when (current) {
+            MainDestination.Settings -> SettingsScreen(
+                graph = graph,
+                onBack = { destination = MainDestination.Home },
+            )
+            MainDestination.Chat -> ChatScreen(
+                graph = graph,
+                profile = profile,
+                onBack = { destination = MainDestination.Home },
+            )
+            MainDestination.Home -> HomeScreen(
+                graph = graph,
+                profile = profile,
+                onOpenSettings = { destination = MainDestination.Settings },
+                onOpenChat = { destination = MainDestination.Chat },
+            )
         }
     }
 }

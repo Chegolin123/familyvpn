@@ -121,7 +121,8 @@ class AppGraph(context: Context) {
         _enrolled.value = false
     }
 
-    private fun markRevoked(detail: String) {
+    /** Доступ устройства отозван (401 от API): чистим сессию, корневой экран покажет Revoked. */
+    fun markRevoked(detail: String) {
         store.revoked = true
         store.revokedReason = detail
         store.etag = null

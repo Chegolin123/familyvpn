@@ -7,7 +7,7 @@ from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import admin, api_v1, db, pages
+from . import admin, api_v1, chat, db, pages
 from .config import Config
 
 
@@ -42,6 +42,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         name="static",
     )
     app.include_router(api_v1.router)
+    app.include_router(chat.router)
     app.include_router(admin.router)
     app.include_router(pages.router)
 

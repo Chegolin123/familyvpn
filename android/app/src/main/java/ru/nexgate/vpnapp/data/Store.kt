@@ -31,6 +31,15 @@ class Store(context: Context) {
         get() = prefs.getString(SLOT_REASON, null)
         set(value) { prefs.edit().putString(SLOT_REASON, value).apply() }
 
+    /** Кэш сообщений семейного чата: экран открывается сразу, сеть подтягивает новое следом. */
+    var chatCacheJson: String?
+        get() = prefs.getString(SLOT_CHAT_CACHE, null)
+        set(value) { prefs.edit().putString(SLOT_CHAT_CACHE, value).apply() }
+
+    var chatLastReadId: Long
+        get() = prefs.getLong(SLOT_CHAT_READ, 0L)
+        set(value) { prefs.edit().putLong(SLOT_CHAT_READ, value).apply() }
+
     fun saveEnrollment(token: String, privateKey: String, profileJson: String, etag: String) {
         prefs.edit()
             .putString(SLOT_AUTH, token)
@@ -54,5 +63,7 @@ class Store(context: Context) {
         const val SLOT_ETAG = "s_etag"
         const val SLOT_REVOKED = "s_revoked"
         const val SLOT_REASON = "s_reason"
+        const val SLOT_CHAT_CACHE = "s_chat_cache"
+        const val SLOT_CHAT_READ = "s_chat_read"
     }
 }
