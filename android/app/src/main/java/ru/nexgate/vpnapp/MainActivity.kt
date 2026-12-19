@@ -14,6 +14,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import ru.nexgate.vpnapp.data.InviteLink
 import ru.nexgate.vpnapp.ui.FamilyVpnTheme
 import ru.nexgate.vpnapp.ui.MainContent
 import ru.nexgate.vpnapp.ui.OnboardingScreen
@@ -70,9 +71,8 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         val data = intent?.data ?: return
-        if (data.scheme == "vpnapp" && data.host == "enroll") {
-            val code = data.getQueryParameter("code")
-            if (!code.isNullOrBlank()) pendingCode = code
-        }
+        // Принимаем deep link vpnapp://enroll?code=… и ссылку https://…/invite/<токен>.
+        val token = InviteLink.extractToken(data.toString()) ?: return
+        pendingCode = token
     }
 }

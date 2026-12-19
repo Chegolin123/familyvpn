@@ -1,0 +1,34 @@
+#!/bin/sh
+# FamilyVPN: SNAT трафика контейнера familyvpn-awg (сеть familyvpn_default)
+# на 31.76.78.218 — публичный 144.31.207.192 заблокирован в РФ.
+# Идемпотентно; запускается familyvpn-snat.service и таймером (раз в 5 минут).
+set -eu
+
+CONTAINER=familyvpn-awg
+NETWORK=familyvpn_default
+TARGET=31.76.78.218
+COMMENT=familyvpn-snat
+WAN_IF=ens3
+
+SUBNET=$(docker network inspect "$NETWORK" --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null || true)
+[ -n "$SUBNET" ] || { echo "familyvpn-snat: сеть $NETWORK не найдена" >&2; exit 1; }
+
+if ! docker inspect "$CONTAINER" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' 2>/dev/null | grep -q "$NETWORK"; then
+    echo "familyvpn-snat: $CONTAINER не в сети $NETWORK" >&2
+    exit 1
+fi
+
+RULE="-s $SUBNET -o $WAN_IF -m comment --comment $COMMENT -j SNAT --to-source $TARGET"
+if iptables -t nat -C POSTROUTING $RULE 2>/dev/null; then
+    echo "familyvpn-snat: OK ($SUBNET -> $TARGET)"
+    exit 0
+fi
+
+# Убрать устаревшие правила нашего комментария (например, со старой подсетью/интерфейсом).
+iptables -t nat -S POSTROUTING | grep -F -- " --comment $COMMENT " | sed 's/^-A /-D /' | while read -r rule; do
+    # shellcheck disable=SC2086
+    iptables -t nat $rule || true
+done
+# shellcheck disable=SC2086
+iptables -t nat -I POSTROUTING 1 $RULE
+echo "familyvpn-snat: $SUBNET -> $TARGET (oif $WAN_IF)"

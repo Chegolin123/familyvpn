@@ -7,6 +7,9 @@ import re
 import secrets
 
 INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+# Токен пригласительной ссылки: 20 символов (~100 бит). Старые 8-символьные коды
+# по-прежнему принимаются (normalize_code), просто для новых приглашений не создаются.
+INVITE_TOKEN_LENGTH = 20
 
 AWG_NUMERIC = ("Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4")
 AWG_STRING = (
@@ -43,7 +46,8 @@ def format_code(code: str) -> str:
 
 
 def generate_invite_code() -> str:
-    return "".join(secrets.choice(INVITE_ALPHABET) for _ in range(8))
+    """Токен для ссылки-приглашения: 20 символов A-Z/2-9 (без похожих I/O/0/1)."""
+    return "".join(secrets.choice(INVITE_ALPHABET) for _ in range(INVITE_TOKEN_LENGTH))
 
 
 def generate_token() -> str:
@@ -129,6 +133,8 @@ def clean_awg(data: dict) -> dict:
         text = str(value).strip()
         if not text:
             continue
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+            raise ValueError(f"{key}: недопустимые управляющие символы")
         if key in ("H1", "H2", "H3", "H4", "I1", "I2", "I3", "I4", "I5"):
             if len(text) > 4096:
                 raise ValueError(f"{key}: слишком длинное значение")

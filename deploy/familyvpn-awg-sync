@@ -4,27 +4,32 @@
 Запускается systemd .path-юнитом при изменении /opt/familyvpn/shared/peers.json
 (API пишет файл при enroll/revoke/rotate/смене настроек сети).
 Пиры применяются через `awg syncconf`, контейнер не перезапускается.
+
+Перед записью конфигурации peers.json строго валидируется: ключи — base64
+32 байта, allowed_ip — IPv4 /32 внутри клиентской части подсети, значения AWG —
+только известные ключи без управляющих символов/переводов строк.
 """
 from __future__ import annotations
 
+import base64
 import ipaddress
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-ROOT = Path("/opt/familyvpn")
+ROOT = Path(os.environ.get("FAMILYVPN_ROOT", "/opt/familyvpn"))
 AWG_DIR = ROOT / "awg"
 PEERS_JSON = ROOT / "shared" / "peers.json"
 SERVER_KEY = AWG_DIR / "server.key"
 CONTAINER = "familyvpn-awg"
 IFACE = "awg0"
 
-AWG_KEYS = (
-    "Jc", "Jmin", "Jmax",
-    "S1", "S2", "S3", "S4",
+AWG_NUMERIC = ("Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4")
+AWG_STRING = (
     "H1", "H2", "H3", "H4",
     "I1", "I2", "I3", "I4", "I5",
     "HeaderProtectionKey", "ContentPaddingAddition",
@@ -32,11 +37,151 @@ AWG_KEYS = (
     "KeepaliveTimeout", "MaxHandshakeAttempts",
 )
 AWG_BOOLS = ("RandomTrailers", "DisableCookies")
+AWG_KEYS = AWG_NUMERIC + AWG_STRING + AWG_BOOLS
+
+B64_KEY_RE = re.compile(r"^[A-Za-z0-9+/]{43}=$")
+
+
+def _clean_text(key: str, value) -> str:
+    text = str(value).strip()
+    if len(text) > 4096 or any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise ValueError(f"{key}: недопустимое значение")
+    return text
+
+
+def _b64_key(key: str, value) -> str:
+    text = _clean_text(key, value)
+    if not B64_KEY_RE.match(text):
+        raise ValueError(f"{key}: ожидается base64-ключ (44 символа)")
+    try:
+        raw = base64.b64decode(text, validate=True)
+    except Exception:
+        raise ValueError(f"{key}: некорректный base64")
+    if len(raw) != 32:
+        raise ValueError(f"{key}: ключ должен быть 32 байта")
+    return text
+
+
+def validate_awg(raw) -> dict:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("interface.awg: ожидается объект")
+    unknown = sorted(set(raw) - set(AWG_KEYS))
+    if unknown:
+        raise ValueError(f"interface.awg: неизвестные ключи: {', '.join(unknown)}")
+    out: dict = {}
+    for key in AWG_NUMERIC:
+        value = raw.get(key)
+        if value is None or str(value).strip() == "":
+            continue
+        if isinstance(value, bool):
+            raise ValueError(f"{key}: ожидается целое")
+        try:
+            num = int(str(value).strip())
+        except ValueError:
+            raise ValueError(f"{key}: ожидается целое")
+        if num < 0 or num > 2**31 - 1:
+            raise ValueError(f"{key}: значение вне диапазона")
+        out[key] = num
+    for key in AWG_STRING:
+        value = raw.get(key)
+        if value is None:
+            continue
+        text = _clean_text(key, value)
+        if not text:
+            continue
+        out[key] = text
+    hpk = out.get("HeaderProtectionKey")
+    if hpk:
+        if re.fullmatch(r"[0-9a-fA-F]{64}", hpk):
+            out["HeaderProtectionKey"] = base64.b64encode(bytes.fromhex(hpk)).decode("ascii")
+        else:
+            try:
+                raw_key = base64.b64decode(hpk, validate=True)
+            except Exception:
+                raise ValueError("HeaderProtectionKey: ожидается base64 или hex")
+            if len(raw_key) != 32:
+                raise ValueError("HeaderProtectionKey: ключ должен быть 32 байта")
+            out["HeaderProtectionKey"] = base64.b64encode(raw_key).decode("ascii")
+    for key in AWG_BOOLS:
+        value = raw.get(key)
+        if value is None:
+            continue
+        if isinstance(value, bool):
+            out[key] = value
+        else:
+            out[key] = str(value).strip().lower() in ("1", "true", "on", "yes", "t")
+    return out
+
+
+def validate_peers(data) -> tuple[int, ipaddress.IPv4Network, dict, list[dict]]:
+    if not isinstance(data, dict):
+        raise ValueError("корень: ожидается объект")
+    iface = data.get("interface")
+    if iface is None:
+        iface = {}
+    if not isinstance(iface, dict):
+        raise ValueError("interface: ожидается объект")
+    try:
+        port = int(iface.get("endpoint_port") or 27400)
+    except (TypeError, ValueError):
+        raise ValueError("endpoint_port: ожидается целое")
+    if not 1 <= port <= 65535:
+        raise ValueError("endpoint_port: вне диапазона 1..65535")
+    subnet_raw = str(iface.get("subnet") or "10.10.9.0/24")
+    try:
+        net = ipaddress.ip_network(subnet_raw, strict=False)
+    except ValueError:
+        raise ValueError("subnet: некорректная сеть")
+    if not isinstance(net, ipaddress.IPv4Network) or net.num_addresses < 8:
+        raise ValueError("subnet: нужна IPv4-подсеть не меньше /29")
+    awg = validate_awg(iface.get("awg") or {})
+    peers_raw = data.get("peers") or []
+    if not isinstance(peers_raw, list):
+        raise ValueError("peers: ожидается список")
+    server_ip = next(net.hosts())
+    out: list[dict] = []
+    seen_keys: set[str] = set()
+    seen_ips: set[str] = set()
+    for idx, peer in enumerate(peers_raw):
+        if not isinstance(peer, dict):
+            raise ValueError(f"peers[{idx}]: ожидается объект")
+        pubkey = _b64_key(f"peers[{idx}].pubkey", peer.get("pubkey"))
+        psk = _b64_key(f"peers[{idx}].psk", peer.get("psk"))
+        allowed_raw = _clean_text(f"peers[{idx}].allowed_ip", peer.get("allowed_ip") or "")
+        if not allowed_raw.endswith("/32"):
+            raise ValueError(f"peers[{idx}].allowed_ip: ожидается IPv4/32")
+        try:
+            addr = ipaddress.IPv4Address(allowed_raw[:-3])
+        except ValueError:
+            raise ValueError(f"peers[{idx}].allowed_ip: некорректный IPv4")
+        if addr not in net or addr == server_ip:
+            raise ValueError(f"peers[{idx}].allowed_ip: адрес вне клиентской части подсети")
+        if pubkey in seen_keys:
+            raise ValueError(f"peers[{idx}]: дубликат pubkey")
+        if str(addr) in seen_ips:
+            raise ValueError(f"peers[{idx}]: дубликат allowed_ip")
+        seen_keys.add(pubkey)
+        seen_ips.add(str(addr))
+        name = peer.get("name")
+        if name is not None:
+            _clean_text(f"peers[{idx}].name", name)
+        out.append(
+            {
+                "id": peer.get("id"),
+                "name": name,
+                "pubkey": pubkey,
+                "psk": psk,
+                "allowed_ip": f"{addr}/32",
+            }
+        )
+    return port, net, awg, out
 
 
 def awg_lines(awg: dict) -> list[str]:
     lines: list[str] = []
-    for key in AWG_KEYS:
+    for key in AWG_NUMERIC + AWG_STRING:
         value = awg.get(key)
         if value is None:
             continue
@@ -74,18 +219,21 @@ def main() -> int:
     if not PEERS_JSON.exists():
         print("peers.json отсутствует — пропуск", file=sys.stderr)
         return 0
-    data = json.loads(PEERS_JSON.read_text(encoding="utf-8"))
-    iface = data.get("interface") or {}
-    port = int(iface.get("endpoint_port") or 27400)
-    subnet = iface.get("subnet") or "10.10.9.0/24"
-    net = ipaddress.ip_network(subnet, strict=False)
+    try:
+        data = json.loads(PEERS_JSON.read_text(encoding="utf-8"))
+        port, net, awg, peers = validate_peers(data)
+    except (OSError, ValueError) as exc:
+        print(f"peers.json отклонён: {exc}", file=sys.stderr)
+        return 1
     server_ip = str(next(net.hosts()))
     if not SERVER_KEY.exists():
         print(f"нет {SERVER_KEY} — сначала сгенерируйте ключ сервера", file=sys.stderr)
         return 1
-    server_private = SERVER_KEY.read_text(encoding="utf-8").strip()
-    awg = iface.get("awg") or {}
-    peers = data.get("peers") or []
+    try:
+        server_private = _b64_key("server.key", SERVER_KEY.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        print(f"server.key отклонён: {exc}", file=sys.stderr)
+        return 1
 
     base_if = [
         f"PrivateKey = {server_private}",

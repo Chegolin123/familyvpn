@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -14,19 +15,21 @@ router = APIRouter(prefix="/api/v1")
 _RATE_WINDOW = 300.0
 _RATE_LIMIT = 30
 _attempts: dict[str, list[float]] = {}
+_attempts_lock = threading.Lock()
 
 
 def _rate_limited(ip: str) -> bool:
     now = time.monotonic()
-    stamps = [t for t in _attempts.get(ip, []) if now - t < _RATE_WINDOW]
-    if len(stamps) >= _RATE_LIMIT:
+    with _attempts_lock:
+        stamps = [t for t in _attempts.get(ip, []) if now - t < _RATE_WINDOW]
+        if len(stamps) >= _RATE_LIMIT:
+            _attempts[ip] = stamps
+            return True
+        stamps.append(now)
         _attempts[ip] = stamps
-        return True
-    stamps.append(now)
-    _attempts[ip] = stamps
-    if len(_attempts) > 1000:
-        for key in list(_attempts)[:200]:
-            _attempts.pop(key, None)
+        if len(_attempts) > 1000:
+            for key in list(_attempts)[:200]:
+                _attempts.pop(key, None)
     return False
 
 

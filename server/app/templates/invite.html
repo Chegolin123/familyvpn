@@ -1,20 +1,49 @@
 {% extends "base.html" %}
-{% block title %}Приглашение — FamilyVPN{% endblock %}
+{% block title %}Приглашение — Family VPN{% endblock %}
 {% block content %}
-<div class="card narrow center">
+<div class="card narrow center invite-landing">
   {% if valid %}
-  <h1>Приглашение в FamilyVPN</h1>
-  {% if label %}<p class="muted">{{ label }}</p>{% endif %}
-  <p>Установите приложение и введите код приглашения:</p>
-  <div class="invite-code" id="code">{{ code }}</div>
-  <p><a class="button primary" href="{{ deep_link }}">Открыть в приложении</a></p>
-  <p>
-    <button type="button" class="small" onclick="navigator.clipboard.writeText('{{ code_raw }}'); this.textContent='Скопировано'">Скопировать код</button>
+  <div class="invite-mark">🛡</div>
+  <h1>Вас пригласили в Family VPN</h1>
+  {% if label %}<p class="muted">Приглашение для: {{ label }}</p>{% endif %}
+  <p>Это семейный VPN. Нажмите кнопку — откроется приложение и подключит это устройство.</p>
+  <p class="invite-actions">
+    <a class="button primary big" href="{{ deep_link }}">Открыть в приложении</a>
   </p>
-  <p class="hint">Если приложение ещё не установлено — установите APK, затем введите код вручную.</p>
+  <p>
+    <button type="button" class="small" id="copy-invite"
+            data-url="{{ invite_url }}"
+            onclick="copyInvite(this)">Скопировать ссылку</button>
+  </p>
+
+  <div class="invite-help">
+    <h2>Приложение ещё не установлено?</h2>
+    <p><a class="button" href="{{ apk_url }}">Скачать Family VPN (APK)</a></p>
+    <p class="hint">Установите приложение, затем вернитесь на эту страницу и нажмите «Открыть в приложении».</p>
+    <p class="hint">Если кнопка не открывает приложение — скопируйте ссылку, откройте Family VPN и вставьте её в поле «Ссылка-приглашение».</p>
+  </div>
   {% else %}
   <h1>Приглашение недействительно</h1>
-  <p class="muted">Код использован, отозван или не существует. Попросите владельца создать новое приглашение.</p>
+  <p class="muted">Ссылка уже использована, отозвана или не существует. Попросите владельца создать новую ссылку-приглашение.</p>
   {% endif %}
 </div>
+<script>
+  function copyInvite(btn) {
+    var text = btn.getAttribute('data-url') || '';
+    var done = function () { btn.textContent = 'Ссылка скопирована'; };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text, done); });
+    } else {
+      fallbackCopy(text, done);
+    }
+  }
+  function fallbackCopy(text, done) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); done(); } catch (e) {}
+    document.body.removeChild(ta);
+  }
+</script>
 {% endblock %}

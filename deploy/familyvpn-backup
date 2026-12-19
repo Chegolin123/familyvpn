@@ -1,0 +1,39 @@
+#!/bin/bash
+# Ежедневный бэкап FamilyVPN (NL-VPS): SQLite-БД (backup API), ключ сервера,
+# awg0.conf, peers.json, api/.env, compose и nginx-vhost.
+# Архив 0600, хранение 14 дней (как awg-backup.sh).
+set -euo pipefail
+
+DEST=/root/backups/familyvpn
+DAY=$(date +%F)
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+mkdir -p "$DEST"
+chmod 700 "$DEST"
+
+python3 - "$TMP/familyvpn.db" <<'PY'
+import sqlite3
+import sys
+
+src = sqlite3.connect("/opt/familyvpn/data/familyvpn.db", timeout=30)
+dst = sqlite3.connect(sys.argv[1])
+with dst:
+    src.backup(dst)
+dst.close()
+src.close()
+PY
+
+cp -a /opt/familyvpn/awg/server.key "$TMP/server.key"
+cp -a /opt/familyvpn/awg/awg0.conf "$TMP/awg0.conf"
+cp -a /opt/familyvpn/shared/peers.json "$TMP/peers.json"
+cp -a /opt/familyvpn/api/.env "$TMP/api.env"
+cp -a /opt/familyvpn/docker-compose.yml "$TMP/docker-compose.yml"
+if [ -f /etc/nginx/sites-enabled/familyvpn-nl ]; then
+    cp -a /etc/nginx/sites-enabled/familyvpn-nl "$TMP/nginx-familyvpn-nl"
+fi
+
+tar -czf "$DEST/familyvpn-$DAY.tar.gz" -C "$TMP" .
+chmod 600 "$DEST/familyvpn-$DAY.tar.gz"
+find "$DEST" -name 'familyvpn-*.tar.gz' -mtime +14 -delete
+echo "OK $DEST/familyvpn-$DAY.tar.gz $(stat -c %s "$DEST/familyvpn-$DAY.tar.gz") bytes"

@@ -7,6 +7,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- Видимость пакета DeepSeek на Android 11+ для per-app исключения из VPN. -->
+    <queries>
+        <package android:name="com.deepseek.chat" />
+    </queries>
+
     <application
         android:name=".App"
         android:allowBackup="false"

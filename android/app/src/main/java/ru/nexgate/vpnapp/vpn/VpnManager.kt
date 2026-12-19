@@ -1,6 +1,7 @@
 package ru.nexgate.vpnapp.vpn
 
 import android.content.Context
+import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.amnezia.awg.backend.BackendException
@@ -31,11 +32,28 @@ class VpnManager(context: Context) {
     val state: StateFlow<Tunnel.State> = _state
 
     fun connect(profile: VpnProfile, privateKeyBase64: String): Result<Unit> = runCatching {
-        val ini = IniBuilder.build(profile, privateKeyBase64)
+        val excluded = installedExcludedPackages()
+        if (excluded.isNotEmpty()) Log.i(LOG_TAG, "excluded from VPN: ${excluded.joinToString(", ")}")
+        val ini = IniBuilder.build(
+            profile,
+            privateKeyBase64,
+            excludedApplications = excluded,
+        )
         val config = Config.parse(ByteArrayInputStream(ini.toByteArray(Charsets.UTF_8)))
         backend.setState(tunnel, Tunnel.State.UP, config)
         _state.value = backend.getState(tunnel)
     }
+
+    /**
+     * Приложения, которые не заводим в туннель. В список попадают только реально
+     * установленные пакеты: addDisallowedApplication() бросает NameNotFoundException
+     * для отсутствующего приложения и ломает запуск VPN.
+     */
+    @Suppress("DEPRECATION")
+    private fun installedExcludedPackages(): List<String> =
+        EXCLUDED_PACKAGE_CANDIDATES.filter { pkg ->
+            runCatching { appContext.packageManager.getPackageInfo(pkg, 0) }.isSuccess
+        }
 
     fun disconnect(): Result<Unit> = runCatching {
         backend.setState(tunnel, Tunnel.State.DOWN, null)
@@ -87,5 +105,14 @@ class VpnManager(context: Context) {
 
     private companion object {
         const val TUNNEL_NAME = "familyvpn"
+        const val LOG_TAG = "FamilyVPN"
+
+        /**
+         * DeepSeek (com.deepseek.chat): chat.deepseek.com за AWS WAF отдаёт датацентровому
+         * IP VPN JS-челлендж (HTTP 202) и приложение перестаёт работать — пускаем его
+         * напрямую через сеть телефона. Пакет должен быть объявлен в <queries> манифеста,
+         * иначе на Android 11+ PackageManager не увидит установленное приложение.
+         */
+        val EXCLUDED_PACKAGE_CANDIDATES = listOf("com.deepseek.chat")
     }
 }

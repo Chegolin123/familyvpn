@@ -19,8 +19,23 @@ def create_app(config: Config | None = None) -> FastAPI:
     app = FastAPI(title="FamilyVPN", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.config = cfg
     app.add_middleware(
-        SessionMiddleware, secret_key=cfg.secret_key, same_site="lax", https_only=False
+        SessionMiddleware,
+        secret_key=cfg.secret_key,
+        same_site="lax",
+        https_only=cfg.cookie_https_only,
+        max_age=cfg.session_max_age,
     )
+
+    @app.middleware("http")
+    async def _security_headers(request, call_next):
+        response = await call_next(request)
+        path = request.url.path
+        if path.startswith("/api/") or path.startswith("/admin") or path.startswith("/invite/"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        return response
     app.mount(
         "/static",
         StaticFiles(directory=str(Path(__file__).parent / "static")),

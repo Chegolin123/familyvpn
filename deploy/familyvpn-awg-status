@@ -73,6 +73,11 @@ def main() -> int:
     tmp = OUT.with_name(OUT.name + ".tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     os.chmod(tmp, 0o640)
+    try:
+        # Группа 1000 — пользователь API-контейнера (ему нужен только read).
+        os.chown(tmp, 0, 1000)
+    except OSError:
+        pass
     os.replace(tmp, OUT)
     return 0
 

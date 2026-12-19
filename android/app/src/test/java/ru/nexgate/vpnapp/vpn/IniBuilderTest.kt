@@ -139,4 +139,22 @@ class IniBuilderTest {
         assertTrue(uapi.contains("replace_peers=true"))
         assertEquals(1, config.peers.size)
     }
+
+    @Test
+    fun build_passesExcludedApplicationsToConfig() {
+        val ini = IniBuilder.build(
+            profile(),
+            privateKey,
+            excludedApplications = listOf("com.deepseek.chat"),
+        )
+        assertTrue(ini.contains("ExcludedApplications = com.deepseek.chat\n"))
+        val config = Config.parse(ByteArrayInputStream(ini.toByteArray(Charsets.UTF_8)))
+        assertEquals(setOf("com.deepseek.chat"), config.`interface`.excludedApplications)
+    }
+
+    @Test
+    fun build_omitsExcludedApplicationsWhenEmpty() {
+        val ini = IniBuilder.build(profile(), privateKey)
+        assertFalse(ini.contains("ExcludedApplications"))
+    }
 }

@@ -130,3 +130,15 @@ label.check input { margin: 0; }
   padding: 14px 10px;
   margin: 14px 0;
 }
+
+/* Страница-приглашение по ссылке */
+.invite-mark { font-size: 44px; line-height: 1; margin-bottom: 8px; }
+.invite-actions { margin: 18px 0 10px; }
+.button.big { display: block; width: 100%; padding: 14px 18px; font-size: 17px; border-radius: 12px; text-align: center; }
+.invite-help { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--line); text-align: left; }
+.invite-help h2 { font-size: 16px; margin: 0 0 10px; }
+.invite-help .button { display: inline-block; padding: 10px 16px; font-weight: 600; text-decoration: none; }
+
+/* Ссылки-приглашения в админке */
+.invite-link-cell { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.invite-link { word-break: break-all; font-size: 13px; }

@@ -95,14 +95,22 @@ def test_admin_create_invite_and_enroll_flow(client, app_cfg, conn):
     assert inv["label"] == "Мама — телефон"
     assert inv["max_uses"] == 1
     code = inv["code"]
+    assert len(code) == security.INVITE_TOKEN_LENGTH
+    assert code == security.normalize_code(code)
+    assert set(code) <= set(security.INVITE_ALPHABET)
 
+    invite_url = f"{app_cfg.public_url}/invite/{code}"
     page = client.get(f"/invite/{code}")
     assert page.status_code == 200
-    assert security.format_code(code) in page.text
+    assert "Вас пригласили в Family VPN" in page.text
     assert f"vpnapp://enroll?code={code}" in page.text
+    assert invite_url in page.text
+    assert app_cfg.apk_url in page.text
+    assert "Открыть в приложении" in page.text
+    assert "Скачать Family VPN (APK)" in page.text
     assert "Мама — телефон" in page.text
 
-    r = enroll_device(client, security.format_code(code), PUBKEY_1)
+    r = enroll_device(client, code, PUBKEY_1)
     assert r.status_code == 200
 
     assert enroll_device(client, code, PUBKEY_2).status_code == 410
@@ -110,7 +118,8 @@ def test_admin_create_invite_and_enroll_flow(client, app_cfg, conn):
     assert client.get("/invite/NOSUCHCD").status_code == 404
 
     dash = client.get("/admin")
-    assert security.format_code(code) in dash.text
+    assert invite_url in dash.text
+    assert "Копировать" in dash.text
 
 
 def test_admin_invite_revoke(client, app_cfg, conn):

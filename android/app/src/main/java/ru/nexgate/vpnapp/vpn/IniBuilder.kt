@@ -19,7 +19,12 @@ object IniBuilder {
     )
     private val AWG_FLAGS = listOf("RandomTrailers", "DisableCookies")
 
-    fun build(profile: VpnProfile, privateKeyBase64: String, keepaliveSeconds: Int = 25): String {
+    fun build(
+        profile: VpnProfile,
+        privateKeyBase64: String,
+        keepaliveSeconds: Int = 25,
+        excludedApplications: List<String> = emptyList(),
+    ): String {
         val device = profile.device
         val network = profile.network
         val sb = StringBuilder()
@@ -31,6 +36,12 @@ object IniBuilder {
             sb.append("DNS = ").append(network.dns.joinToString(", ")).append('\n')
         }
         sb.append("MTU = ").append(network.mtu).append('\n')
+        if (excludedApplications.isNotEmpty()) {
+            // Приложения из списка идут мимо туннеля (GoBackend → addDisallowedApplication).
+            sb.append("ExcludedApplications = ")
+                .append(excludedApplications.joinToString(", "))
+                .append('\n')
+        }
 
         for (key in AWG_FIELDS) {
             val value = awgText(network.awg[key])

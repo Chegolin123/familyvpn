@@ -27,12 +27,12 @@ def invite_page(code: str, request: Request, conn=Depends(get_conn)):
         request=request,
         name="invite.html",
         context={
-            "code": security.format_code(norm),
-            "code_raw": norm,
             "valid": valid,
-            "deep_link": f"vpnapp://enroll?code={norm}",
-            "landing_url": f"{cfg.public_url}/invite/{norm}",
             "label": invite["label"] if invite is not None else "",
+            "invite_url": f"{cfg.public_url}/invite/{norm}",
+            # Кнопка «Открыть в приложении»: схема vpnapp открывает Family VPN сразу.
+            "deep_link": f"vpnapp://enroll?code={norm}",
+            "apk_url": cfg.apk_url,
         },
         status_code=200 if valid else 404,
     )

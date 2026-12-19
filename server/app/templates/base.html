@@ -14,7 +14,7 @@
     <nav>
       <a href="/admin">Устройства</a>
       <a href="/admin/network">Сеть</a>
-      <form method="post" action="/admin/logout" class="inline"><button class="linklike">Выйти</button></form>
+      <form method="post" action="/admin/logout" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="linklike">Выйти</button></form>
     </nav>
     {% endif %}
   </div>

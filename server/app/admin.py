@@ -5,6 +5,8 @@ import ipaddress
 import json
 import secrets
 import sqlite3
+import threading
+import time
 import urllib.parse
 from datetime import datetime
 from pathlib import Path
@@ -109,6 +111,45 @@ def _check_csrf(request: Request, form) -> None:
         raise HTTPException(status_code=403, detail="csrf")
 
 
+_LOGIN_WINDOW = 600.0
+_LOGIN_MAX_FAILS = 10
+
+
+def _login_state(request: Request) -> tuple[dict, threading.Lock]:
+    state = request.app.state
+    if not hasattr(state, "login_failures"):
+        state.login_failures = {}
+        state.login_lock = threading.Lock()
+    return state.login_failures, state.login_lock
+
+
+def _login_blocked(request: Request, ip: str) -> bool:
+    failures, lock = _login_state(request)
+    now = time.monotonic()
+    with lock:
+        stamps = [t for t in failures.get(ip, []) if now - t < _LOGIN_WINDOW]
+        failures[ip] = stamps
+        return len(stamps) >= _LOGIN_MAX_FAILS
+
+
+def _login_record_failure(request: Request, ip: str) -> None:
+    failures, lock = _login_state(request)
+    now = time.monotonic()
+    with lock:
+        stamps = [t for t in failures.get(ip, []) if now - t < _LOGIN_WINDOW]
+        stamps.append(now)
+        failures[ip] = stamps
+        if len(failures) > 1000:
+            for key in list(failures)[:200]:
+                failures.pop(key, None)
+
+
+def _login_reset(request: Request, ip: str) -> None:
+    failures, lock = _login_state(request)
+    with lock:
+        failures.pop(ip, None)
+
+
 def _render(request: Request, name: str, context: dict, status_code: int = 200) -> HTMLResponse:
     context.setdefault("msg", request.query_params.get("msg"))
     context.setdefault("csrf", _csrf(request))
@@ -136,18 +177,30 @@ async def login_submit(request: Request):
     form = await request.form()
     password = str(form.get("password", ""))
     cfg = request.app.state.config
+    client_ip = request.client.host if request.client else "unknown"
+    if _login_blocked(request, client_ip):
+        return _render(
+            request,
+            "login.html",
+            {"error": "Слишком много попыток входа. Попробуйте через несколько минут."},
+            status_code=429,
+        )
     if cfg.admin_password and hmac.compare_digest(
         password.encode("utf-8"), cfg.admin_password.encode("utf-8")
     ):
+        _login_reset(request, client_ip)
         request.session.clear()
         request.session["admin"] = True
         request.session["csrf"] = secrets.token_urlsafe(16)
         return _redirect("/admin")
+    _login_record_failure(request, client_ip)
     return _render(request, "login.html", {"error": "Неверный пароль"}, status_code=401)
 
 
 @router.post("/logout")
 async def logout(request: Request):
+    form = await request.form()
+    _check_csrf(request, form)
     request.session.clear()
     return _redirect("/admin/login")
 
@@ -168,7 +221,6 @@ def dashboard(request: Request, conn=Depends(get_conn)):
     invites = []
     for row in db.list_invites(conn):
         item = dict(row)
-        item["code_fmt"] = security.format_code(row["code"])
         item["url"] = f"{cfg.public_url}/invite/{row['code']}"
         item["active"] = (
             row["revoked_at"] is None and row["used_count"] < row["max_uses"]
@@ -212,15 +264,18 @@ async def invite_create(request: Request, conn=Depends(get_conn)):
                 db.add_event(
                     conn,
                     "invite_create",
-                    f"{security.format_code(candidate)} {label}".strip(),
+                    f"{candidate[:6]}… {label}".strip(),
                 )
             code = candidate
             break
         except sqlite3.IntegrityError:
             continue
     if not code:
-        return _redirect("/admin", "Не удалось сгенерировать код, попробуйте ещё раз")
-    return _redirect("/admin", f"Приглашение {security.format_code(code)} создано")
+        return _redirect("/admin", "Не удалось создать ссылку-приглашение, попробуйте ещё раз")
+    return _redirect(
+        "/admin",
+        "Ссылка-приглашение создана — скопируйте её из таблицы ниже и отправьте получателю",
+    )
 
 
 @router.post("/invites/{invite_id}/revoke")
@@ -236,7 +291,11 @@ async def invite_revoke(invite_id: int, request: Request, conn=Depends(get_conn)
             "UPDATE invites SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?",
             (db.utcnow(), invite_id),
         )
-        db.add_event(conn, "invite_revoke", security.format_code(invite["code"]))
+        db.add_event(
+            conn,
+            "invite_revoke",
+            f"{invite['code'][:6]}… {invite['label']}".strip(),
+        )
     return _redirect("/admin", "Приглашение отозвано")
 
 
@@ -385,6 +444,13 @@ async def network_save(request: Request, conn=Depends(get_conn)):
             raise ValueError("server_pubkey: ожидается base64 (32 байта)")
 
         subnet = security.validate_subnet(raw["subnet"])
+        current = db.get_settings(conn)
+        if subnet != current["subnet"]:
+            devices_total = conn.execute("SELECT COUNT(*) AS n FROM devices").fetchone()["n"]
+            if devices_total:
+                raise ValueError(
+                    "нельзя менять подсеть, пока в базе есть устройства — сначала удалите их"
+                )
         allowed = security.parse_allowed_ips(raw["allowed_ips"])
         awg = security.clean_awg(awg_in)
         for required in ("Jc", "Jmin", "Jmax", "S1", "S2", "H1", "H2", "H3", "H4"):

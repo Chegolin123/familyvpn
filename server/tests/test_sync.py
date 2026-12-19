@@ -24,6 +24,17 @@ def test_normalize_and_format_code():
     assert security.format_code("short") == "SHORT"
 
 
+def test_generate_invite_token_for_link():
+    token = security.generate_invite_code()
+    assert len(token) == security.INVITE_TOKEN_LENGTH == 20
+    assert set(token) <= set(security.INVITE_ALPHABET)
+    assert security.normalize_code(token) == token
+    assert security.format_code(token) == token
+    # без дефиса-разделителя и без повторяющихся подряд
+    assert "-" not in token
+    assert len({security.generate_invite_code() for _ in range(20)}) == 20
+
+
 def test_validate_pubkey():
     good = make_pubkey(5)
     assert security.validate_pubkey(" " + good + " ") == good
