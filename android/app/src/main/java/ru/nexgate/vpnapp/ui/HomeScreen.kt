@@ -67,7 +67,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
@@ -82,7 +84,10 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -99,6 +104,9 @@ import ru.nexgate.vpnapp.AppGraph
 import ru.nexgate.vpnapp.RefreshOutcome
 import ru.nexgate.vpnapp.data.VpnProfile
 import ru.nexgate.vpnapp.vpn.VpnManager
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 
 /** Рукопожатие реже, чем раз в столько, считается потерянным (WireGuard отбрасывает пир через 180 с). */
 private const val STALE_AFTER_MS = 180_000L
@@ -240,9 +248,11 @@ fun HomeScreen(graph: AppGraph, profile: VpnProfile?, onOpenSettings: () -> Unit
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // Невысокий экран (старый телефон 360×640 dp): всё компактнее, чтобы кнопка была видна без прокрутки.
         val compact = maxHeight < 700.dp
-        val earthRise = maxHeight * HOME_EARTH_RISE
+        // В компактном режиме Земля поднята чуть выше, чтобы точки Москвы и Нидерландов не прятались под плашкой.
+        val earthRise = maxHeight * (if (compact) 0.50f else HOME_EARTH_RISE)
         val earthDisk = earthDiameter(maxWidth)
-        val earthTopPx = with(LocalDensity.current) { (maxHeight - earthRise).toPx() }
+        val earthDiskPx = with(LocalDensity.current) { earthDisk.toPx() }
+        val earthRisePx = with(LocalDensity.current) { earthRise.toPx() }
         SkyBackdrop(Modifier.matchParentSize())
         HomeStage(
             topBar = {
@@ -264,7 +274,9 @@ fun HomeScreen(graph: AppGraph, profile: VpnProfile?, onOpenSettings: () -> Unit
                     ServerBeacon(
                         state = state,
                         pillBottomPx = pillBottomPx,
-                        horizonPx = earthTopPx,
+                        diskPx = earthDiskPx,
+                        risePx = earthRisePx,
+                        compact = compact,
                         modifier = Modifier.matchParentSize(),
                     )
                 }
@@ -486,20 +498,48 @@ private fun StatusBadge(state: VpnVisualState, size: Dp = 36.dp, modifier: Modif
 }
 
 /**
- * Пунктир от кнопки к точке на Земле и пульсирующий маячок — как на фото в состоянии «Connected».
- * Виден, пока VPN включён (идёт подключение, защищено или потеряна связь).
+ * Гео-точка на ортографической проекции Земли. Кадр Земли отрендерен с центром на 42° с.ш., 60° в.д.
+ * Возвращает координаты в единичном диске: x вправо, y вверх.
+ */
+private fun geoDiskPoint(latDeg: Double, lonDeg: Double): Offset {
+    val lat = Math.toRadians(latDeg)
+    val lon = Math.toRadians(lonDeg)
+    val lat0 = Math.toRadians(42.0)
+    val lon0 = Math.toRadians(60.0)
+    val d = lon - lon0
+    val x = cos(lat) * sin(d)
+    val y = cos(lat0) * sin(lat) - sin(lat0) * cos(lat) * cos(d)
+    return Offset(x.toFloat(), y.toFloat())
+}
+
+/** По умолчанию (VPN выключен) точка стоит на Москве, когда VPN включён — перелетает в Нидерланды. */
+private val HOME_POINT = geoDiskPoint(55.7558, 37.6173)
+
+private val SERVER_POINT = geoDiskPoint(52.3676, 4.9041)
+
+/**
+ * Маячок на Земле: «здесь вы» (Москва) и «через что идёт интернет» (Нидерланды).
+ * При включении VPN точка плавно по дуге перелетает из Москвы в Нидерланды (обратно — при отключении),
+ * подпись сменяется «Москва» → «Нидерланды»; пока VPN включён, от кнопки к точке идёт пунктир.
  */
 @Composable
 private fun ServerBeacon(
     state: VpnVisualState,
     pillBottomPx: Float,
-    horizonPx: Float,
+    diskPx: Float,
+    risePx: Float,
+    compact: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val cs = MaterialTheme.colorScheme
     val extras = LocalFamilyColors.current
-    val visible = state != VpnVisualState.Off
-    val alpha by animateFloatAsState(if (visible) 1f else 0f, tween(400), label = "beaconAlpha")
-    if (alpha <= 0.01f) return
+    val on = state != VpnVisualState.Off
+    // 0 — точка на Москве (VPN выключен), 1 — на Нидерландах (VPN включён).
+    val travel by animateFloatAsState(
+        targetValue = if (on) 1f else 0f,
+        animationSpec = tween(if (on) 950 else 750, easing = FastOutSlowInEasing),
+        label = "travel",
+    )
     val dotColor = if (state == VpnVisualState.Stale) extras.warnText else extras.beacon
     val motion = rememberInfiniteTransition(label = "beacon")
     val flow = motion.animateFloat(
@@ -517,43 +557,117 @@ private fun ServerBeacon(
         animationSpec = infiniteRepeatable(tween(2200, easing = FastOutSlowInEasing), RepeatMode.Restart),
         label = "ripple",
     )
+    val labelStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+    val measurer = rememberTextMeasurer()
+    val homeLabel = remember(measurer, labelStyle) { measurer.measure("Москва", labelStyle) }
+    val serverLabel = remember(measurer, labelStyle) { measurer.measure("Нидерланды", labelStyle) }
+
     Canvas(modifier) {
-        if (pillBottomPx <= 0f) return@Canvas
+        if (diskPx <= 0f) return@Canvas
         val cx = size.width / 2f
+        val r = diskPx / 2f
+        // Центр диска Земли на экране: горизонт на высоте risePx от низа, радиус — r.
+        val cy = size.height - risePx + r
+        val home = Offset(cx + HOME_POINT.x * r, cy - HOME_POINT.y * r)
+        val server = Offset(cx + SERVER_POINT.x * r, cy - SERVER_POINT.y * r)
+
+        // Точка перелёта: линейная интерполяция плюс дуга выпуклостью вверх (на север), как маршрут.
+        fun pointAt(t: Float): Offset {
+            val x = home.x + (server.x - home.x) * t
+            val y = home.y + (server.y - home.y) * t
+            val dx = server.x - home.x
+            val dy = server.y - home.y
+            val len = hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(1f)
+            val bulge = sin(Math.PI.toFloat() * t) * 0.05f * r
+            return Offset(x + (-dy / len) * bulge, y + (dx / len) * bulge)
+        }
+
+        val t = travel
+        val dot = pointAt(t)
+
+        // Пунктир от кнопки к точке — пока VPN включён; штрихи «стекают» к точке назначения.
         val gap = 12.dp.toPx()
-        val dotY = horizonPx + 54.dp.toPx()
-        val startY = pillBottomPx + 5.dp.toPx()
-        val endY = dotY - gap
-        if (endY <= startY) return@Canvas
-        val dash = 3.dp.toPx()
-        val period = 9.dp.toPx()
-        drawLine(
-            color = dotColor.copy(alpha = 0.60f * alpha),
-            start = Offset(cx, startY),
-            end = Offset(cx, endY),
-            strokeWidth = 1.6.dp.toPx(),
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(dash, period - dash), flow.value * period),
-        )
-        // Точка на Земле: мягкое свечение, точка и расходящееся кольцо.
+        if (t > 0.01f && pillBottomPx > 0f) {
+            val start = Offset(cx, pillBottomPx + 5.dp.toPx())
+            val dx = dot.x - start.x
+            val dy = dot.y - start.y
+            val len = hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(1f)
+            if (len > gap * 1.5f) {
+                val end = Offset(dot.x - dx / len * gap, dot.y - dy / len * gap)
+                val dash = 3.dp.toPx()
+                val period = 9.dp.toPx()
+                drawLine(
+                    color = dotColor.copy(alpha = 0.60f * t),
+                    start = start,
+                    end = end,
+                    strokeWidth = 1.6.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(dash, period - dash), flow.value * period),
+                )
+            }
+        }
+
+        // След перелёта: три затухающие точки позади движущейся.
+        val envelope = sin(Math.PI.toFloat() * t)
+        if (envelope > 0.05f) {
+            for (k in 1..3) {
+                val trail = pointAt((t - k * 0.06f).coerceAtLeast(0f))
+                drawCircle(
+                    color = dotColor.copy(alpha = envelope * (0.34f - k * 0.08f)),
+                    radius = (2.6f - k * 0.5f).dp.toPx(),
+                    center = trail,
+                )
+            }
+        }
+
+        // Мягкое свечение и расходящееся кольцо — маячок «дышит» и в покое.
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(dotColor.copy(alpha = 0.38f * alpha), Color.Transparent),
-                center = Offset(cx, dotY),
+                colors = listOf(dotColor.copy(alpha = 0.38f), Color.Transparent),
+                center = dot,
                 radius = 18.dp.toPx(),
             ),
             radius = 18.dp.toPx(),
-            center = Offset(cx, dotY),
+            center = dot,
         )
-        if (state == VpnVisualState.Protected || state == VpnVisualState.Connecting) {
-            val r = 5.dp.toPx() + 15.dp.toPx() * ripple.value
+        if (state != VpnVisualState.Stale) {
+            val ring = 5.dp.toPx() + 15.dp.toPx() * ripple.value
             drawCircle(
-                color = dotColor.copy(alpha = (1f - ripple.value) * 0.55f * alpha),
-                radius = r,
-                center = Offset(cx, dotY),
+                color = dotColor.copy(alpha = (1f - ripple.value) * 0.55f),
+                radius = ring,
+                center = dot,
                 style = Stroke(width = 1.5.dp.toPx()),
             )
         }
-        drawCircle(color = dotColor.copy(alpha = alpha), radius = 3.2.dp.toPx(), center = Offset(cx, dotY))
+        drawCircle(color = dotColor, radius = 3.2.dp.toPx(), center = dot)
+
+        // Подпись-плашка: «Москва» тает к середине пути, «Нидерланды» проявляется после неё.
+        fun drawChip(layout: TextLayoutResult, alpha: Float) {
+            if (alpha <= 0.01f) return
+            val padH = 6.dp.toPx()
+            val padV = 3.dp.toPx()
+            val w = layout.size.width + padH * 2
+            val h = layout.size.height + padV * 2
+            val topLeft = if (compact) {
+                // На низком экране подпись справа от точки: снизу её закрыла бы плашка сервера.
+                Offset(dot.x + 9.dp.toPx(), dot.y - h / 2f)
+            } else {
+                Offset(dot.x - w / 2f, dot.y + 8.dp.toPx())
+            }
+            drawRoundRect(
+                color = extras.glass.copy(alpha = extras.glassAlpha * 0.92f * alpha),
+                topLeft = topLeft,
+                size = Size(w, h),
+                cornerRadius = CornerRadius(h / 2f, h / 2f),
+            )
+            drawText(
+                layout,
+                color = cs.onSurface,
+                topLeft = Offset(topLeft.x + padH, topLeft.y + padV),
+                alpha = alpha,
+            )
+        }
+        drawChip(homeLabel, (1f - 2f * t).coerceIn(0f, 1f))
+        drawChip(serverLabel, (2f * t - 1f).coerceIn(0f, 1f))
     }
 }
 
