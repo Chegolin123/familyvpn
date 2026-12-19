@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.nexgate.vpnapp.data.ChatMessage
+import ru.nexgate.vpnapp.data.ChatNotifier
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -83,6 +84,17 @@ class ChatLogicTest {
         val styled = chatFormatted("**жир** и *курсив* и `код` и ~~старьё~~", androidx.compose.ui.graphics.Color.Transparent)
         assertEquals("жир и курсив и код и старьё", styled.text)
         assertEquals(4, styled.spanStyles.size)
+    }
+
+    @Test
+    fun notificationLogic() {
+        assertTrue(ChatNotifier.shouldNotify(1, 10, 9))
+        assertTrue(!ChatNotifier.shouldNotify(0, 10, 9))
+        assertTrue(!ChatNotifier.shouldNotify(2, 9, 9))
+        assertEquals("1 новое сообщение в семейном чате", ChatNotifier.unreadText(1))
+        assertEquals("3 новых сообщения в семейном чате", ChatNotifier.unreadText(3))
+        assertEquals("5 новых сообщений в семейном чате", ChatNotifier.unreadText(5))
+        assertEquals("21 новое сообщение в семейном чате", ChatNotifier.unreadText(21))
     }
 
     @Test

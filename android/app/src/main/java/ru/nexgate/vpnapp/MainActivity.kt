@@ -15,6 +15,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import ru.nexgate.vpnapp.data.ChatNotifier
 import ru.nexgate.vpnapp.data.InviteLink
 import ru.nexgate.vpnapp.ui.FamilyVpnTheme
 import ru.nexgate.vpnapp.ui.MainContent
@@ -27,6 +28,9 @@ private enum class RootScreen { Onboarding, Revoked, Main }
 class MainActivity : ComponentActivity() {
 
     private var pendingCode by mutableStateOf<String?>(null)
+
+    /** Тап по уведомлению о сообщении: MainContent переключится на экран чата. */
+    private var openChatRequested by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -61,7 +65,12 @@ class MainActivity : ComponentActivity() {
                             onCodeConsumed = { pendingCode = null },
                         )
                         RootScreen.Revoked -> RevokedScreen(graph = graph, reason = revokedReason)
-                        RootScreen.Main -> MainContent(graph = graph, profile = profile)
+                        RootScreen.Main -> MainContent(
+                            graph = graph,
+                            profile = profile,
+                            openChatRequest = openChatRequested,
+                            onOpenChatConsumed = { openChatRequested = false },
+                        )
                     }
                 }
             }
@@ -75,6 +84,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(ChatNotifier.EXTRA_OPEN_CHAT, false) == true) {
+            openChatRequested = true
+        }
         val data = intent?.data ?: return
         // Принимаем deep link vpnapp://enroll?code=… и ссылку https://…/invite/<токен>.
         val token = InviteLink.extractToken(data.toString()) ?: return

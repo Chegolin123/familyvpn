@@ -9,6 +9,7 @@ import kotlinx.coroutines.withContext
 import org.amnezia.awg.backend.Tunnel
 import org.amnezia.awg.crypto.KeyPair
 import ru.nexgate.vpnapp.data.Api
+import ru.nexgate.vpnapp.data.ChatNotifier
 import ru.nexgate.vpnapp.data.EnrollResult
 import ru.nexgate.vpnapp.data.ProfileJson
 import ru.nexgate.vpnapp.data.ProfileResult
@@ -150,5 +151,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         graph = AppGraph(this)
+        // Фоновая проверка непрочитанных сообщений семейного чата (WorkManager).
+        ChatNotifier.enqueue(this)
     }
 }

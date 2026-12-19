@@ -40,6 +40,11 @@ class Store(context: Context) {
         get() = prefs.getLong(SLOT_CHAT_READ, 0L)
         set(value) { prefs.edit().putLong(SLOT_CHAT_READ, value).apply() }
 
+    /** Id последнего сообщения, о котором уже показали уведомление чата. */
+    var chatNotifiedId: Long
+        get() = prefs.getLong(SLOT_CHAT_NOTIFIED, 0L)
+        set(value) { prefs.edit().putLong(SLOT_CHAT_NOTIFIED, value).apply() }
+
     fun saveEnrollment(token: String, privateKey: String, profileJson: String, etag: String) {
         prefs.edit()
             .putString(SLOT_AUTH, token)
@@ -65,5 +70,6 @@ class Store(context: Context) {
         const val SLOT_REASON = "s_reason"
         const val SLOT_CHAT_CACHE = "s_chat_cache"
         const val SLOT_CHAT_READ = "s_chat_read"
+        const val SLOT_CHAT_NOTIFIED = "s_chat_notified"
     }
 }

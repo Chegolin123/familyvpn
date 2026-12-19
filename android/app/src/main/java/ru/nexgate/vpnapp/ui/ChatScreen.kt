@@ -1,5 +1,10 @@
 package ru.nexgate.vpnapp.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -72,6 +77,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -93,6 +100,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ru.nexgate.vpnapp.AppGraph
 import ru.nexgate.vpnapp.data.ChatJson
+import ru.nexgate.vpnapp.data.ChatNotifier
 import ru.nexgate.vpnapp.data.ChatMember
 import ru.nexgate.vpnapp.data.ChatMessage
 import ru.nexgate.vpnapp.data.ChatOkResult
@@ -259,6 +267,9 @@ fun ChatScreen(graph: AppGraph, profile: VpnProfile?, onBack: () -> Unit) {
     val token = graph.store.token.orEmpty()
     val myDeviceId = profile?.device?.id ?: 0L
     val clipboard = LocalClipboardManager.current
+    val appContext = LocalContext.current
+    val notificationPermissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     var messages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
     var members by remember { mutableStateOf<List<ChatMember>>(emptyList()) }
@@ -334,6 +345,19 @@ fun ChatScreen(graph: AppGraph, profile: VpnProfile?, onBack: () -> Unit) {
         }
     }
 
+    // Вход в чат снимает уведомление; разрешение на уведомления просим один раз при открытии.
+    LaunchedEffect(Unit) {
+        ChatNotifier.cancel(appContext)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
     // Кэш на диске — первое открытие мгновенное, сеть догоняет следом.
     LaunchedEffect(Unit) {
         val cached = graph.store.chatCacheJson?.let { runCatching { ChatJson.parseMessages(it) }.getOrNull() }
@@ -385,6 +409,7 @@ fun ChatScreen(graph: AppGraph, profile: VpnProfile?, onBack: () -> Unit) {
             if (r is ChatOkResult.Ok) {
                 myLastRead = latest
                 graph.store.chatLastReadId = latest
+                graph.store.chatNotifiedId = latest
                 members = members.map { if (it.id == myDeviceId) it.copy(lastReadId = latest) else it }
             } else if (r is ChatOkResult.Unauthorized) {
                 onUnauthorized()

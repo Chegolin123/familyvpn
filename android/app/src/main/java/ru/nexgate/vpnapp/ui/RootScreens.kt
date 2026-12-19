@@ -23,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
@@ -39,8 +40,20 @@ import ru.nexgate.vpnapp.data.VpnProfile
 private enum class MainDestination { Home, Settings, Chat }
 
 @Composable
-fun MainContent(graph: AppGraph, profile: VpnProfile?) {
+fun MainContent(
+    graph: AppGraph,
+    profile: VpnProfile?,
+    openChatRequest: Boolean = false,
+    onOpenChatConsumed: () -> Unit = {},
+) {
     var destination by rememberSaveable { mutableStateOf(MainDestination.Home) }
+    // Тап по уведомлению о новом сообщении ведёт сразу в чат.
+    LaunchedEffect(openChatRequest) {
+        if (openChatRequest) {
+            destination = MainDestination.Chat
+            onOpenChatConsumed()
+        }
+    }
     BackHandler(enabled = destination != MainDestination.Home) {
         destination = MainDestination.Home
     }
