@@ -71,6 +71,9 @@ class VpnManager(context: Context) {
     @Volatile
     private var lastRestartAtMs: Long = 0L
 
+    /** Времена автоперезапусков (только под stateLock) — бюджет против циклов при флаппинге сети. */
+    private val restartTimesMs = mutableListOf<Long>()
+
     private val restartExecutor: ScheduledExecutorService =
         Executors.newSingleThreadScheduledExecutor(
             ThreadFactory { runnable ->
@@ -119,6 +122,7 @@ class VpnManager(context: Context) {
                 // запускать лишний рестарт.
                 lastRestartNetworkKey = connectivityManager.activeNetwork?.let(::networkKey)
                 lastRestartAtMs = 0L
+                restartTimesMs.clear()
             }
             result
         }
@@ -179,6 +183,13 @@ class VpnManager(context: Context) {
             if (profile == null || privateKey == null) return
 
             val nowMs = SystemClock.elapsedRealtime()
+            restartTimesMs.removeAll { it <= nowMs - NetworkRestartPolicy.RESTART_WINDOW_MS }
+            // Свежий handshake = сессия жива; рестарт только ради рестарта и даёт
+            // наблюдаемый цикл «сам включается и выключается» при прыгающей сети.
+            val handshakeAgeSec = runCatching { backend.getLastHandshake(tunnel) }
+                .getOrNull()
+                ?.takeIf { it > 0 }
+                ?.let { (System.currentTimeMillis() / 1000 - it).coerceAtLeast(0) }
             val decision = NetworkRestartPolicy.decide(
                 nowMs = nowMs,
                 networkKey = networkKey,
@@ -186,10 +197,15 @@ class VpnManager(context: Context) {
                 tunnelUp = _state.value == Tunnel.State.UP,
                 lastRestartNetworkKey = lastRestartNetworkKey,
                 lastRestartAtMs = lastRestartAtMs,
+                restartTimesMs = restartTimesMs.toList(),
+                handshakeAgeSec = handshakeAgeSec,
             )
             when (decision) {
                 is NetworkRestartPolicy.Decision.Restart -> Unit
                 is NetworkRestartPolicy.Decision.Skip -> {
+                    if (decision.reason == "handshake-fresh") {
+                        lastRestartNetworkKey = networkKey
+                    }
                     Log.i(LOG_TAG, "tunnel restart skipped: ${decision.reason}")
                     return
                 }
@@ -207,6 +223,7 @@ class VpnManager(context: Context) {
                 // пробуется, а минимальным интервал рестартов отсекаем циклы.
                 lastRestartNetworkKey = networkKey
                 lastRestartAtMs = nowMs
+                restartTimesMs.add(nowMs)
                 if (up.isFailure) {
                     Log.e(LOG_TAG, "tunnel restart: UP failed", up.exceptionOrNull())
                 } else {

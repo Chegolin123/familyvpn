@@ -7,12 +7,14 @@ import ru.nexgate.vpnapp.vpn.NetworkRestartPolicy.Decision
 class NetworkRestartPolicyTest {
 
     private fun decide(
-        nowMs: Long = 100_000L,
+        nowMs: Long = 2_000_000L,
         networkKey: Long = 2L,
         desiredUp: Boolean = true,
         tunnelUp: Boolean = true,
         lastRestartNetworkKey: Long? = 1L,
         lastRestartAtMs: Long = 0L,
+        restartTimesMs: List<Long> = emptyList(),
+        handshakeAgeSec: Long? = null,
     ) = NetworkRestartPolicy.decide(
         nowMs = nowMs,
         networkKey = networkKey,
@@ -20,6 +22,8 @@ class NetworkRestartPolicyTest {
         tunnelUp = tunnelUp,
         lastRestartNetworkKey = lastRestartNetworkKey,
         lastRestartAtMs = lastRestartAtMs,
+        restartTimesMs = restartTimesMs,
+        handshakeAgeSec = handshakeAgeSec,
     )
 
     @Test
@@ -74,6 +78,47 @@ class NetworkRestartPolicyTest {
     @Test
     fun skip_whenTunnelNotUp() {
         assertEquals(Decision.Skip("tunnel-not-up"), decide(tunnelUp = false))
+    }
+
+    @Test
+    fun skip_whenHandshakeFresh() {
+        // Сессия только что пересогласована — туннель жив, рестарт не нужен
+        // даже при сменившейся сети (иначе цикл «сам вкл/выкл» при флаппинге).
+        assertEquals(
+            Decision.Skip("handshake-fresh"),
+            decide(handshakeAgeSec = 5L),
+        )
+    }
+
+    @Test
+    fun restart_whenHandshakeStaleOrUnknown() {
+        assertEquals(Decision.Restart, decide(handshakeAgeSec = 90L))
+        assertEquals(
+            Decision.Restart,
+            decide(handshakeAgeSec = NetworkRestartPolicy.HANDSHAKE_FRESH_SEC + 1),
+        )
+    }
+
+    @Test
+    fun skip_whenRestartBudgetExhausted() {
+        val now = 2_000_000L
+        val times = List(NetworkRestartPolicy.MAX_RESTARTS_PER_WINDOW) { now - 60_000L - it }
+        assertEquals(
+            Decision.Skip("restart-budget"),
+            decide(nowMs = now, restartTimesMs = times),
+        )
+    }
+
+    @Test
+    fun restart_whenRestartTimesOutsideWindow() {
+        val now = 2_000_000L
+        val old = List(NetworkRestartPolicy.MAX_RESTARTS_PER_WINDOW) {
+            now - NetworkRestartPolicy.RESTART_WINDOW_MS - 1_000L - it
+        }
+        assertEquals(
+            Decision.Restart,
+            decide(nowMs = now, restartTimesMs = old),
+        )
     }
 
     @Test
