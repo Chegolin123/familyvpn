@@ -1,6 +1,9 @@
 package ru.nexgate.vpnapp
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -16,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import ru.nexgate.vpnapp.data.ChatNotifier
+import ru.nexgate.vpnapp.data.ChatPushService
 import ru.nexgate.vpnapp.data.InviteLink
 import ru.nexgate.vpnapp.ui.FamilyVpnTheme
 import ru.nexgate.vpnapp.ui.MainContent
@@ -42,6 +46,20 @@ class MainActivity : ComponentActivity() {
         )
         handleIntent(intent)
         val graph = (application as App).graph
+        // Зарегистрированное устройство: мгновенные push-уведомления чата и
+        // запрос разрешения на уведомления, если его ещё нет (Android 13+).
+        if (!graph.store.token.isNullOrBlank()) {
+            runCatching { ChatPushService.start(this) }
+            if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                // Совместимость с Activity.requestPermissions (не Compose-лаунчер) —
+                // срабатывает один раз на запуск, ChatScreen дублирует запрос при открытии.
+                @Suppress("DEPRECATION")
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+            }
+        }
         setContent {
             FamilyVpnTheme {
                 val enrolled by graph.enrolled.collectAsState()

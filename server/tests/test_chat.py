@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from starlette.websockets import WebSocketDisconnect
 
 from conftest import PUBKEY_1, PUBKEY_2, auth, enroll_device, insert_invite
 
@@ -145,3 +146,29 @@ def test_revoked_device_loses_chat_access(client, two_devices, conn):
     with conn:
         conn.execute("UPDATE devices SET revoked_at = ? WHERE id = 1", ("2026-12-19T00:00:00+00:00",))
     assert client.get("/api/v1/chat", headers=auth(token_a)).status_code == 401
+
+
+def test_ws_push_new_message_edit_and_ping(client, two_devices):
+    token_a, token_b = two_devices
+    with client.websocket_connect(f"/api/v1/chat/ws?token={token_b}") as ws:
+        msg = send(client, token_a, "Push работает").json()
+        payload = ws.receive_json()
+        assert payload == {"type": "new_message", "id": msg["id"], "latest_id": msg["id"]}
+
+        ws.send_text("ping")
+        assert ws.receive_json() == {"type": "pong"}
+
+        edited = client.patch(
+            f"/api/v1/chat/{msg['id']}", json={"text": "Отредактировано"}, headers=auth(token_a)
+        )
+        assert edited.status_code == 200
+        changed = ws.receive_json()
+        assert changed["type"] == "chat_changed"
+        assert changed["id"] == msg["id"]
+
+
+def test_ws_rejected_without_valid_token(client, two_devices):
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with client.websocket_connect("/api/v1/chat/ws?token=not-a-token") as ws:
+            ws.receive_json()
+    assert exc_info.value.code == 4401

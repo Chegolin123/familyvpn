@@ -31,6 +31,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -47,6 +48,15 @@ fun MainContent(
     onOpenChatConsumed: () -> Unit = {},
 ) {
     var destination by rememberSaveable { mutableStateOf(MainDestination.Home) }
+    // Устройство зарегистрировано (только что или ранее) — поднимаем push-службу чата.
+    val chatContext = LocalContext.current
+    LaunchedEffect(profile?.device?.id) {
+        if (profile != null) {
+            runCatching {
+                ru.nexgate.vpnapp.data.ChatPushService.start(chatContext)
+            }
+        }
+    }
     // Тап по уведомлению о новом сообщении ведёт сразу в чат.
     LaunchedEffect(openChatRequest) {
         if (openChatRequest) {

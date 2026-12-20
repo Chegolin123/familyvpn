@@ -10,6 +10,7 @@ import org.amnezia.awg.backend.Tunnel
 import org.amnezia.awg.crypto.KeyPair
 import ru.nexgate.vpnapp.data.Api
 import ru.nexgate.vpnapp.data.ChatNotifier
+import ru.nexgate.vpnapp.data.ChatPushService
 import ru.nexgate.vpnapp.data.EnrollResult
 import ru.nexgate.vpnapp.data.ProfileJson
 import ru.nexgate.vpnapp.data.ProfileResult
@@ -115,6 +116,7 @@ class AppGraph(context: Context) {
 
     suspend fun forgetDevice() {
         withContext(Dispatchers.IO) { runCatching { vpn.disconnect() } }
+        ChatPushService.stop(appContext)
         store.clear()
         _profile.value = null
         _revoked.value = false
@@ -124,6 +126,7 @@ class AppGraph(context: Context) {
 
     /** Доступ устройства отозван (401 от API): чистим сессию, корневой экран покажет Revoked. */
     fun markRevoked(detail: String) {
+        ChatPushService.stop(appContext)
         store.revoked = true
         store.revokedReason = detail
         store.etag = null

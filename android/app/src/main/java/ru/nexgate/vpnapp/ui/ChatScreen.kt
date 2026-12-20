@@ -63,6 +63,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -95,6 +96,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -102,6 +106,7 @@ import kotlinx.coroutines.withContext
 import ru.nexgate.vpnapp.AppGraph
 import ru.nexgate.vpnapp.data.ChatJson
 import ru.nexgate.vpnapp.data.ChatNotifier
+import ru.nexgate.vpnapp.data.ChatPresence
 import ru.nexgate.vpnapp.data.ChatMember
 import ru.nexgate.vpnapp.data.ChatMessage
 import ru.nexgate.vpnapp.data.ChatOkResult
@@ -343,6 +348,20 @@ fun ChatScreen(graph: AppGraph, profile: VpnProfile?, onBack: () -> Unit) {
                 ChatMessageResult.Unauthorized -> onUnauthorized()
                 is ChatMessageResult.Failure -> errorText = r.message
             }
+        }
+    }
+
+    // Пока чат открыт и приложение на экране, push-служба уведомлений не показывает
+    // (экран и так живой). Уход в фон (Home) composition не убирает — следим за lifecycle.
+    val chatLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(chatLifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            ChatPresence.chatOpen = event == Lifecycle.Event.ON_RESUME
+        }
+        chatLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            chatLifecycleOwner.lifecycle.removeObserver(observer)
+            ChatPresence.chatOpen = false
         }
     }
 

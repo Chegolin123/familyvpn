@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
 from . import db, security
@@ -44,6 +45,88 @@ def _device(conn, request: Request):
     if device["revoked_at"]:
         raise HTTPException(status_code=401, detail="revoked")
     return device
+
+
+def _find_device(conn, token: str):
+    """Строка устройства по токену без исключений — для WebSocket-аутентификации."""
+    if not token:
+        return None
+    return conn.execute(
+        "SELECT * FROM devices WHERE token_hash = ?", (security.hash_token(token),)
+    ).fetchone()
+
+
+class _ConnectionManager:
+    """Живые WebSocket-подключения чата по устройствам.
+
+    Один процесс uvicorn (без воркеров) — in-memory реестра достаточно:
+    мгновенные push-события о новых/изменённых сообщениях тем, кто онлайн.
+    Оффлайн-устройства подхватывает фоновый опрос приложения (WorkManager).
+    """
+
+    def __init__(self) -> None:
+        self._by_device: dict[int, set[WebSocket]] = {}
+        self._lock = asyncio.Lock()
+
+    async def connect(self, device_id: int, ws: WebSocket) -> None:
+        await ws.accept()
+        async with self._lock:
+            self._by_device.setdefault(device_id, set()).add(ws)
+
+    async def disconnect(self, device_id: int, ws: WebSocket) -> None:
+        async with self._lock:
+            conns = self._by_device.get(device_id)
+            if conns is not None:
+                conns.discard(ws)
+                if not conns:
+                    del self._by_device[device_id]
+
+    async def broadcast(self, payload: dict, exclude_device_id: int | None = None) -> None:
+        async with self._lock:
+            targets = [
+                (device_id, ws)
+                for device_id, conns in self._by_device.items()
+                if device_id != exclude_device_id
+                for ws in conns
+            ]
+        dead: list[tuple[int, WebSocket]] = []
+        for device_id, ws in targets:
+            try:
+                await ws.send_json(payload)
+            except Exception:
+                dead.append((device_id, ws))
+        for device_id, ws in dead:
+            await self.disconnect(device_id, ws)
+
+
+_manager = _ConnectionManager()
+
+
+@router.websocket("/ws")
+async def chat_ws(websocket: WebSocket, token: str = ""):
+    """Push-канал чата: после рукопожатия сервер шлёт {"type":"new_message"|"chat_changed"|"typing", ...}."""
+    # HTTP-зависимость get_conn здесь неприменима (FastAPI инжектит туда HTTP Request),
+    # поэтому соединение БД открываем вручную только на момент аутентификации.
+    conn = db.connect(websocket.app.state.config.db_path)
+    try:
+        device = _find_device(conn, token)
+        device_id = device["id"] if device is not None else None
+        revoked = bool(device["revoked_at"]) if device is not None else False
+    finally:
+        conn.close()
+    if device_id is None or revoked:
+        await websocket.close(code=4401)
+        return
+    await _manager.connect(device_id, websocket)
+    try:
+        while True:
+            incoming = await websocket.receive_text()
+            if incoming.strip() == "ping":
+                await websocket.send_json({"type": "pong"})
+    except WebSocketDisconnect:
+        pass
+    finally:
+        await _manager.disconnect(device_id, websocket)
 
 
 def _touch(conn, device) -> None:
@@ -234,7 +317,7 @@ def list_chat(
 
 
 @router.post("")
-def send_message(payload: SendIn, request: Request, conn=Depends(get_conn)):
+async def send_message(payload: SendIn, request: Request, conn=Depends(get_conn)):
     device = _device(conn, request)
     text = _clean_text(payload.text)
     if payload.reply_to_id:
@@ -251,11 +334,16 @@ def send_message(payload: SendIn, request: Request, conn=Depends(get_conn)):
             (device["id"], device["name"], text, payload.reply_to_id, now, now),
         )
         conn.execute("DELETE FROM chat_typing WHERE device_id = ?", (device["id"],))
-    return _serialize(conn, _message_row(conn, int(cur.lastrowid)), device["id"])
+    created = _serialize(conn, _message_row(conn, int(cur.lastrowid)), device["id"])
+    await _manager.broadcast(
+        {"type": "new_message", "id": created["id"], "latest_id": created["id"]},
+        exclude_device_id=device["id"],
+    )
+    return created
 
 
 @router.patch("/{message_id}")
-def edit_message(message_id: int, payload: EditIn, request: Request, conn=Depends(get_conn)):
+async def edit_message(message_id: int, payload: EditIn, request: Request, conn=Depends(get_conn)):
     device = _device(conn, request)
     row = _message_row(conn, message_id)
     if row["device_id"] != device["id"]:
@@ -269,11 +357,15 @@ def edit_message(message_id: int, payload: EditIn, request: Request, conn=Depend
             "UPDATE chat_messages SET text = ?, edited_at = ?, updated_at = ? WHERE id = ?",
             (text, now, now, message_id),
         )
-    return _serialize(conn, _message_row(conn, message_id), device["id"])
+    updated = _serialize(conn, _message_row(conn, message_id), device["id"])
+    await _manager.broadcast(
+        {"type": "chat_changed", "id": message_id}, exclude_device_id=device["id"]
+    )
+    return updated
 
 
 @router.delete("/{message_id}")
-def delete_message(message_id: int, request: Request, conn=Depends(get_conn)):
+async def delete_message(message_id: int, request: Request, conn=Depends(get_conn)):
     device = _device(conn, request)
     row = _message_row(conn, message_id)
     if row["device_id"] != device["id"]:
@@ -284,11 +376,15 @@ def delete_message(message_id: int, request: Request, conn=Depends(get_conn)):
             "UPDATE chat_messages SET text = '', deleted_at = ?, updated_at = ? WHERE id = ?",
             (now, now, message_id),
         )
-    return _serialize(conn, _message_row(conn, message_id), device["id"])
+    deleted = _serialize(conn, _message_row(conn, message_id), device["id"])
+    await _manager.broadcast(
+        {"type": "chat_changed", "id": message_id}, exclude_device_id=device["id"]
+    )
+    return deleted
 
 
 @router.post("/{message_id}/reactions")
-def toggle_reaction(
+async def toggle_reaction(
     message_id: int, payload: ReactionIn, request: Request, conn=Depends(get_conn)
 ):
     device = _device(conn, request)
@@ -317,7 +413,11 @@ def toggle_reaction(
         conn.execute(
             "UPDATE chat_messages SET updated_at = ? WHERE id = ?", (now, message_id)
         )
-    return _serialize(conn, _message_row(conn, message_id), device["id"])
+    updated = _serialize(conn, _message_row(conn, message_id), device["id"])
+    await _manager.broadcast(
+        {"type": "chat_changed", "id": message_id}, exclude_device_id=device["id"]
+    )
+    return updated
 
 
 @router.post("/read")
@@ -344,7 +444,7 @@ def mark_read(payload: ReadIn, request: Request, conn=Depends(get_conn)):
 
 
 @router.post("/typing")
-def set_typing(request: Request, conn=Depends(get_conn)):
+async def set_typing(request: Request, conn=Depends(get_conn)):
     device = _device(conn, request)
     now_dt = datetime.now(timezone.utc)
     until = (now_dt + timedelta(seconds=6)).isoformat(timespec="milliseconds")
@@ -359,4 +459,8 @@ def set_typing(request: Request, conn=Depends(get_conn)):
             """,
             (device["id"], until, now),
         )
+    await _manager.broadcast(
+        {"type": "typing", "device_id": device["id"], "name": device["name"]},
+        exclude_device_id=device["id"],
+    )
     return {"ok": True}
