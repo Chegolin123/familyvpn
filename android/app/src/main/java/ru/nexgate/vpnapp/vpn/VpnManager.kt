@@ -1,6 +1,10 @@
 package ru.nexgate.vpnapp.vpn
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,10 +15,24 @@ import org.amnezia.awg.config.BadConfigException
 import org.amnezia.awg.config.Config
 import ru.nexgate.vpnapp.data.VpnProfile
 import java.io.ByteArrayInputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.TimeUnit
 
 /**
  * Обёртка над официальным Android-бэкендом AmneziaWG (amneziawg-android :tunnel):
  * держит единственный экземпляр GoBackend и объект Tunnel (важна идентичность объекта).
+ *
+ * Смена underlying network (Wi-Fi → мобильные данные): Go-сокет не умеет сам
+ * перепривязываться — sticky source адрес и маршрут старого интерфейса остаются
+ * в сокете (на Android нет netlink route listener, который есть в desktop
+ * amneziawg-go), а endpoint с роумингом по определению не обновляется.
+ * Поэтому при появлении нового default network:
+ *  1) сразу переключаем underlying networks в GoBackend (лёгкий путь),
+ *  2) с дебаунсом перезапускаем туннель DOWN+UP — новые сокеты, свежий резолв
+ *     endpoint, сброс sticky source (подробности — NetworkRestartPolicy).
  */
 class VpnManager(context: Context) {
 
@@ -31,17 +49,188 @@ class VpnManager(context: Context) {
     private val _state = MutableStateFlow(Tunnel.State.DOWN)
     val state: StateFlow<Tunnel.State> = _state
 
-    fun connect(profile: VpnProfile, privateKeyBase64: String): Result<Unit> = runCatching {
-        val excluded = installedExcludedPackages()
-        if (excluded.isNotEmpty()) Log.i(LOG_TAG, "excluded from VPN: ${excluded.joinToString(", ")}")
-        val ini = IniBuilder.build(
-            profile,
-            privateKeyBase64,
-            excludedApplications = excluded,
+    // --- Состояние для восстановления туннеля при смене сети -------------------
+    // Доступ — только под stateLock (connect/disconnect могут звать UI-потоки,
+    // рестарт — фоновый поток executor'а). @Volatile — чтобы callback сети мог
+    // читать флаги без лока.
+    private val stateLock = Any()
+
+    /** Пользователь нажимал «Подключить» и не нажимал «Отключить». */
+    @Volatile
+    private var desiredUp = false
+
+    @Volatile
+    private var lastProfile: VpnProfile? = null
+
+    @Volatile
+    private var lastPrivateKey: String? = null
+
+    @Volatile
+    private var lastRestartNetworkKey: Long? = null
+
+    @Volatile
+    private var lastRestartAtMs: Long = 0L
+
+    private val restartExecutor: ScheduledExecutorService =
+        Executors.newSingleThreadScheduledExecutor(
+            ThreadFactory { runnable ->
+                Thread(runnable, "FamilyVPN-net-restart").apply { isDaemon = true }
+            }
         )
-        val config = Config.parse(ByteArrayInputStream(ini.toByteArray(Charsets.UTF_8)))
-        backend.setState(tunnel, Tunnel.State.UP, config)
+
+    /** Под stateLock: запланированный дебаунс-перезапуск, если есть. */
+    private var pendingRestart: ScheduledFuture<*>? = null
+
+    private val connectivityManager =
+        appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val key = networkKey(network)
+            // Лёгкий путь: указываем новую underlying network живому VpnService.
+            // No-op, если туннель сейчас DOWN (service ещё не создан).
+            runCatching { backend.updateUnderlyingNetworks(network) }
+            if (!desiredUp) return
+            if (_state.value != Tunnel.State.UP) return
+            Log.i(LOG_TAG, "default network changed (key=$key), scheduling tunnel restart")
+            scheduleRestart(key)
+        }
+
+        override fun onLost(network: Network) {
+            // Промежуточное состояние handover: новый default придёт onAvailable следом.
+            Log.i(LOG_TAG, "default network lost (key=${networkKey(network)}), waiting for onAvailable")
+        }
+    }
+
+    init {
+        runCatching { connectivityManager.registerDefaultNetworkCallback(networkCallback) }
+            .onFailure { Log.e(LOG_TAG, "default network callback registration failed", it) }
+    }
+
+    fun connect(profile: VpnProfile, privateKeyBase64: String): Result<Unit> =
+        synchronized(stateLock) {
+            val result = connectInternal(profile, privateKeyBase64)
+            result.onSuccess {
+                lastProfile = profile
+                lastPrivateKey = privateKeyBase64
+                desiredUp = true
+                // Текущая сеть уже «обслужена» этим connect: её повторный
+                // onAvailable (в т.ч. начальный при регистрации) не должен
+                // запускать лишний рестарт.
+                lastRestartNetworkKey = connectivityManager.activeNetwork?.let(::networkKey)
+                lastRestartAtMs = 0L
+            }
+            result
+        }
+
+    /**
+     * Поднять туннель. Вызывающий держит stateLock, желаемое состояние не трогает.
+     */
+    private fun connectInternal(profile: VpnProfile, privateKeyBase64: String): Result<Unit> =
+        runCatching {
+            val excluded = installedExcludedPackages()
+            if (excluded.isNotEmpty()) Log.i(LOG_TAG, "excluded from VPN: ${excluded.joinToString(", ")}")
+            val ini = IniBuilder.build(
+                profile,
+                privateKeyBase64,
+                keepaliveSeconds = profile.network.persistentKeepalive,
+                excludedApplications = excluded,
+            )
+            val config = Config.parse(ByteArrayInputStream(ini.toByteArray(Charsets.UTF_8)))
+            backend.setState(tunnel, Tunnel.State.UP, config)
+            _state.value = backend.getState(tunnel)
+        }
+
+    /**
+     * Положить туннель. Вызывающий держит stateLock, желаемое состояние не трогает.
+     */
+    private fun disconnectInternal(): Result<Unit> = runCatching {
+        backend.setState(tunnel, Tunnel.State.DOWN, null)
         _state.value = backend.getState(tunnel)
+    }
+
+    fun disconnect(): Result<Unit> = synchronized(stateLock) {
+        desiredUp = false
+        lastProfile = null
+        lastPrivateKey = null
+        pendingRestart?.cancel(false)
+        pendingRestart = null
+        disconnectInternal()
+    }
+
+    private fun scheduleRestart(networkKey: Long) {
+        synchronized(stateLock) {
+            pendingRestart?.cancel(false)
+            pendingRestart = runCatching {
+                restartExecutor.schedule(
+                    { restartOnNetworkChange(networkKey) },
+                    NetworkRestartPolicy.DEBOUNCE_MS,
+                    TimeUnit.MILLISECONDS,
+                )
+            }.onFailure { Log.e(LOG_TAG, "failed to schedule tunnel restart", it) }
+                .getOrNull()
+        }
+    }
+
+    private fun restartOnNetworkChange(networkKey: Long) {
+        synchronized(stateLock) {
+            val profile = lastProfile
+            val privateKey = lastPrivateKey
+            if (profile == null || privateKey == null) return
+
+            val nowMs = SystemClock.elapsedRealtime()
+            val decision = NetworkRestartPolicy.decide(
+                nowMs = nowMs,
+                networkKey = networkKey,
+                desiredUp = desiredUp,
+                tunnelUp = _state.value == Tunnel.State.UP,
+                lastRestartNetworkKey = lastRestartNetworkKey,
+                lastRestartAtMs = lastRestartAtMs,
+            )
+            when (decision) {
+                is NetworkRestartPolicy.Decision.Restart -> Unit
+                is NetworkRestartPolicy.Decision.Skip -> {
+                    Log.i(LOG_TAG, "tunnel restart skipped: ${decision.reason}")
+                    return
+                }
+            }
+
+            Log.i(LOG_TAG, "restarting tunnel after network change (key=$networkKey)")
+            runCatching {
+                val down = disconnectInternal()
+                if (down.isFailure) {
+                    Log.e(LOG_TAG, "tunnel restart: DOWN failed", down.exceptionOrNull())
+                    return@runCatching
+                }
+                val up = connectInternal(profile, privateKey)
+                // Отмечаем попытку в обоих исходах: та же сеть повторно не
+                // пробуется, а минимальным интервал рестартов отсекаем циклы.
+                lastRestartNetworkKey = networkKey
+                lastRestartAtMs = nowMs
+                if (up.isFailure) {
+                    Log.e(LOG_TAG, "tunnel restart: UP failed", up.exceptionOrNull())
+                } else {
+                    Log.i(LOG_TAG, "tunnel restarted on new network (key=$networkKey)")
+                }
+            }
+        }
+    }
+
+    private fun networkKey(network: Network): Long =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) network.networkHandle
+        else network.hashCode().toLong()
+
+    /**
+     * Снять сетевой callback и остановить фоновый поток рестартов.
+     * Для процессного синглтона в AppGraph не вызывается; нужен тестам/будущему shutdown.
+     */
+    fun close() {
+        runCatching { connectivityManager.unregisterNetworkCallback(networkCallback) }
+        synchronized(stateLock) {
+            pendingRestart?.cancel(false)
+            pendingRestart = null
+        }
+        restartExecutor.shutdown()
     }
 
     /**
@@ -54,11 +243,6 @@ class VpnManager(context: Context) {
         EXCLUDED_PACKAGE_CANDIDATES.filter { pkg ->
             runCatching { appContext.packageManager.getPackageInfo(pkg, 0) }.isSuccess
         }
-
-    fun disconnect(): Result<Unit> = runCatching {
-        backend.setState(tunnel, Tunnel.State.DOWN, null)
-        _state.value = backend.getState(tunnel)
-    }
 
     fun version(): String = runCatching { backend.version }.getOrDefault("unknown")
 

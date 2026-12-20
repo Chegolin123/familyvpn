@@ -21,6 +21,8 @@ data class NetworkProfile(
     val mtu: Int,
     val allowedIps: List<String>,
     val awg: Map<String, Any?>,
+    /** PersistentKeepalive из профиля сервера (0 = выключен); старые серверы без поля — 25. */
+    val persistentKeepalive: Int = 25,
 )
 
 data class VpnProfile(
@@ -59,6 +61,7 @@ object ProfileJson {
             mtu = net.optInt("mtu", 1280),
             allowedIps = net.optJSONArray("allowed_ips").toStringList(),
             awg = awg,
+            persistentKeepalive = net.optInt("persistent_keepalive", 25).coerceIn(0, 300),
         )
         return VpnProfile(rev = root.optInt("rev", 0), device = device, network = network)
     }
@@ -140,6 +143,23 @@ object ChatJson {
             .getOrDefault(0L)
     }
 
+    /**
+     * Чистая нормализация nullable-строки: null, пустая строка и литерал
+     * "null" (любой регистр, с пробелами) означают отсутствие значения.
+     * Литерал "null" нужно ловить отдельно: org.json optString() для JSON
+     * null возвращает строку "null", а не fallback, и старый кэш мог
+     * записать её обратно как обычную строку в SharedPreferences.
+     */
+    fun normalizeNullableString(value: String?): String? {
+        val trimmed = value?.trim() ?: return null
+        return trimmed.takeUnless { it.isEmpty() || it.equals("null", ignoreCase = true) }
+    }
+
+    private fun JSONObject.optNullableString(name: String): String? {
+        if (isNull(name)) return null
+        return normalizeNullableString(optString(name, ""))
+    }
+
     fun parsePage(text: String): ChatPage {
         val root = JSONObject(text)
         return ChatPage(
@@ -177,7 +197,7 @@ object ChatJson {
         val out = ArrayList<ChatMember>(array.length())
         for (i in 0 until array.length()) {
             val obj = array.optJSONObject(i) ?: continue
-            val seen = obj.optString("last_seen_at", "").ifBlank { null }
+            val seen = obj.optNullableString("last_seen_at")
             out.add(
                 ChatMember(
                     id = obj.optLong("id", 0L),
@@ -233,8 +253,8 @@ object ChatJson {
             authorName = obj.optString("author_name", "Участник"),
             text = obj.optString("text", ""),
             replyTo = reply,
-            editedAt = obj.optString("edited_at", "").ifBlank { null },
-            deletedAt = obj.optString("deleted_at", "").ifBlank { null },
+            editedAt = obj.optNullableString("edited_at"),
+            deletedAt = obj.optNullableString("deleted_at"),
             createdAt = created,
             updatedAt = updated,
             reactions = reactions,

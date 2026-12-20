@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS settings (
     dns1 TEXT NOT NULL DEFAULT '1.1.1.1',
     dns2 TEXT NOT NULL DEFAULT '1.0.0.1',
     mtu INTEGER NOT NULL DEFAULT 1280,
+    persistent_keepalive INTEGER NOT NULL DEFAULT 15,
     server_pubkey TEXT NOT NULL DEFAULT '',
     awg_json TEXT NOT NULL DEFAULT '{}',
     allowed_ips_json TEXT NOT NULL DEFAULT '["0.0.0.0/0"]',
@@ -110,12 +111,18 @@ def init_db(cfg: Config) -> None:
     try:
         with conn:
             conn.executescript(SCHEMA)
+            # Миграция существующих БД: CREATE TABLE IF NOT EXISTS не добавляет колонки.
+            columns = {r[1] for r in conn.execute("PRAGMA table_info(settings)")}
+            if "persistent_keepalive" not in columns:
+                conn.execute(
+                    "ALTER TABLE settings ADD COLUMN persistent_keepalive INTEGER NOT NULL DEFAULT 15"
+                )
             row = conn.execute("SELECT id FROM settings WHERE id = 1").fetchone()
             if row is None:
                 conn.execute(
                     "INSERT INTO settings (id, endpoint_host, endpoint_port, dns1, dns2, mtu, "
-                    "server_pubkey, awg_json, allowed_ips_json, subnet, rev, updated_at) "
-                    "VALUES (1, ?, ?, '1.1.1.1', '1.0.0.1', 1280, ?, '{}', ?, ?, 1, ?)",
+                    "persistent_keepalive, server_pubkey, awg_json, allowed_ips_json, subnet, rev, updated_at) "
+                    "VALUES (1, ?, ?, '1.1.1.1', '1.0.0.1', 1280, 15, ?, '{}', ?, ?, 1, ?)",
                     (
                         cfg.endpoint_host,
                         cfg.endpoint_port,
@@ -144,6 +151,9 @@ def settings_network(row: sqlite3.Row) -> dict:
         "server_pubkey": row["server_pubkey"],
         "dns": dns,
         "mtu": row["mtu"],
+        "persistent_keepalive": (
+            row["persistent_keepalive"] if "persistent_keepalive" in row.keys() else 15
+        ),
         "allowed_ips": json.loads(row["allowed_ips_json"]),
         "awg": json.loads(row["awg_json"]),
     }

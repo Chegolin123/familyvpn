@@ -7,6 +7,7 @@ package org.amnezia.awg.backend;
 
 import android.content.Context;
 import android.content.Intent;
+import android.net.Network;
 import android.os.Build;
 import android.os.ParcelFileDescriptor;
 import android.system.OsConstants;
@@ -317,6 +318,25 @@ public final class GoBackend implements Backend {
             setStateInternal(tunnel, null, State.DOWN);
         }
         return getState(tunnel);
+    }
+
+    /**
+     * Направить живой VPN на указанную underlying network (null — автоматический
+     * выбор системой), чтобы Android сразу переоценил транспорт после смены
+     * default network (Wi-Fi → мобильные данные).
+     * <p>
+     * Go-сокет при этом не перепривязывается: это лишь лёгкий системный путь.
+     * Для сброса sticky source и устаревшего маршрута старого интерфейса туннель
+     * перезапускается снаружи (см. VpnManager в приложении).
+     * No-op, если сервис ещё не запущен (туннель DOWN).
+     */
+    public void updateUnderlyingNetworks(@Nullable final Network network) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || !vpnService.isDone())
+            return;
+        try {
+            vpnService.get(0, TimeUnit.NANOSECONDS)
+                    .setUnderlyingNetworks(network == null ? null : new Network[]{network});
+        } catch (final Exception ignored) { }
     }
 
     private void setStateInternal(final Tunnel tunnel, @Nullable final Config config, final State state)
