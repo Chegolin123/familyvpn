@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -516,7 +517,9 @@ fun ChatScreen(graph: AppGraph, profile: VpnProfile?, onBack: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(cs.surfaceContainerLowest, cs.background))),
+            .background(Brush.verticalGradient(listOf(cs.surfaceContainerLowest, cs.background)))
+            // Поле ввода не должно уезжать под экранную клавиатуру (edge-to-edge + adjustResize).
+            .imePadding(),
     ) {
         // Шапка как в Telegram: назад, аватар группы, название + статус, меню.
         Row(
