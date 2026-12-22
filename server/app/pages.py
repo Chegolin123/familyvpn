@@ -18,7 +18,8 @@ def invite_page(code: str, request: Request, conn=Depends(get_conn)):
     norm = security.normalize_code(code)
     invite = conn.execute("SELECT * FROM invites WHERE code = ?", (norm,)).fetchone()
     valid = (
-        invite is not None
+        len(norm) >= 16
+        and invite is not None
         and invite["revoked_at"] is None
         and invite["used_count"] < invite["max_uses"]
     )

@@ -37,9 +37,7 @@ def _device(conn, request: Request):
     token = _bearer(request)
     if not token:
         raise HTTPException(status_code=401, detail="unauthorized")
-    device = conn.execute(
-        "SELECT * FROM devices WHERE token_hash = ?", (security.hash_token(token),)
-    ).fetchone()
+    device = db.find_device_by_token(conn, security.hash_token(token))
     if device is None:
         raise HTTPException(status_code=401, detail="unauthorized")
     if device["revoked_at"]:
@@ -48,12 +46,11 @@ def _device(conn, request: Request):
 
 
 def _find_device(conn, token: str):
-    """Строка устройства по токену без исключений — для WebSocket-аутентификации."""
+    """Строка устройства по токену без исключений — для WebSocket-аутентификации.
+    Принимает текущий токен и предыдущий в пределах grace-периода ротации."""
     if not token:
         return None
-    return conn.execute(
-        "SELECT * FROM devices WHERE token_hash = ?", (security.hash_token(token),)
-    ).fetchone()
+    return db.find_device_by_token(conn, security.hash_token(token))
 
 
 class _ConnectionManager:
@@ -64,22 +61,46 @@ class _ConnectionManager:
     Оффлайн-устройства подхватывает фоновый опрос приложения (WorkManager).
     """
 
+    # Не больше трёх живых сокетов на устройство: четвёртое подключение
+    # вытесняет самое старое (зависший/дублирующийся клиент не копит коннекты).
+    MAX_CONNS_PER_DEVICE = 3
+
     def __init__(self) -> None:
-        self._by_device: dict[int, set[WebSocket]] = {}
+        self._by_device: dict[int, list[WebSocket]] = {}
         self._lock = asyncio.Lock()
 
     async def connect(self, device_id: int, ws: WebSocket) -> None:
         await ws.accept()
+        oldest: WebSocket | None = None
         async with self._lock:
-            self._by_device.setdefault(device_id, set()).add(ws)
+            conns = self._by_device.setdefault(device_id, [])
+            conns.append(ws)
+            if len(conns) > self.MAX_CONNS_PER_DEVICE:
+                oldest = conns.pop(0)
+        if oldest is not None:
+            try:
+                await oldest.close(code=4402)
+            except Exception:
+                pass
 
     async def disconnect(self, device_id: int, ws: WebSocket) -> None:
         async with self._lock:
             conns = self._by_device.get(device_id)
             if conns is not None:
-                conns.discard(ws)
+                if ws in conns:
+                    conns.remove(ws)
                 if not conns:
                     del self._by_device[device_id]
+
+    async def kick(self, device_id: int) -> None:
+        """Закрыть все живые WS устройства (вызывать после revoke/delete)."""
+        async with self._lock:
+            targets = list(self._by_device.pop(device_id, []))
+        for ws in targets:
+            try:
+                await ws.close(code=4401)
+            except Exception:
+                pass
 
     async def broadcast(self, payload: dict, exclude_device_id: int | None = None) -> None:
         async with self._lock:
@@ -89,14 +110,18 @@ class _ConnectionManager:
                 if device_id != exclude_device_id
                 for ws in conns
             ]
-        dead: list[tuple[int, WebSocket]] = []
-        for device_id, ws in targets:
-            try:
-                await ws.send_json(payload)
-            except Exception:
-                dead.append((device_id, ws))
-        for device_id, ws in dead:
-            await self.disconnect(device_id, ws)
+        if not targets:
+            return
+
+        async def _send(ws: WebSocket) -> None:
+            await asyncio.wait_for(ws.send_json(payload), timeout=5.0)
+
+        results = await asyncio.gather(
+            *(_send(ws) for _, ws in targets), return_exceptions=True
+        )
+        for (device_id, ws), result in zip(targets, results):
+            if isinstance(result, Exception):
+                await self.disconnect(device_id, ws)
 
 
 _manager = _ConnectionManager()
@@ -104,12 +129,21 @@ _manager = _ConnectionManager()
 
 @router.websocket("/ws")
 async def chat_ws(websocket: WebSocket, token: str = ""):
-    """Push-канал чата: после рукопожатия сервер шлёт {"type":"new_message"|"chat_changed"|"typing", ...}."""
+    """Push-канал чата: после рукопожатия сервер шлёт {"type":"new_message"|"chat_changed"|"typing", ...}.
+
+    Авторизация: заголовок Authorization: Bearer — основной путь (токен не
+    попадает в URL и логи). Query-параметр token — fallback на один релиз
+    для уже выпущенных клиентов.
+    """
     # HTTP-зависимость get_conn здесь неприменима (FastAPI инжектит туда HTTP Request),
-    # поэтому соединение БД открываем вручную только на момент аутентификации.
+    # поэтому соединение БД открываем вручную только на момент аутентификации。
+    auth_header = websocket.headers.get("authorization", "")
+    header_token = (
+        auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+    )
     conn = db.connect(websocket.app.state.config.db_path)
     try:
-        device = _find_device(conn, token)
+        device = _find_device(conn, header_token or token)
         device_id = device["id"] if device is not None else None
         revoked = bool(device["revoked_at"]) if device is not None else False
     finally:
@@ -151,6 +185,34 @@ def _post_limited(device_id: int) -> bool:
         return False
 
 
+# Общий лимит на мутации чата (edit/delete/reactions/read): 30 в минуту на устройство.
+_mutation_stamps: dict[int, list[float]] = {}
+_typing_last: dict[int, float] = {}
+_mutation_lock = threading.Lock()
+
+
+def _mutation_limited(device_id: int) -> bool:
+    now = time.monotonic()
+    with _mutation_lock:
+        stamps = [t for t in _mutation_stamps.get(device_id, []) if now - t < 60.0]
+        if len(stamps) >= 30:
+            _mutation_stamps[device_id] = stamps
+            return True
+        stamps.append(now)
+        _mutation_stamps[device_id] = stamps
+        return False
+
+
+def _typing_throttled(device_id: int) -> bool:
+    """Typing-heartbeat от клиента летит каждые ~4 c; серверно режем до 1 раза в 2 c на устройство."""
+    now = time.monotonic()
+    with _mutation_lock:
+        if now - _typing_last.get(device_id, 0.0) < 2.0:
+            return True
+        _typing_last[device_id] = now
+        return False
+
+
 class SendIn(BaseModel):
     text: str
     reply_to_id: Optional[int] = None
@@ -177,32 +239,73 @@ def _clean_text(raw: str) -> str:
     return text
 
 
-def _serialize(conn, row, me_id: int) -> dict:
+def _prefetch(conn, rows, me_id: int):
+    """Пакетная подготовка ответов и реакций для страницы сообщений (2 запроса вместо N+1)."""
+    reply_map: dict[int, dict] = {}
+    reply_ids = sorted({r["reply_to_id"] for r in rows if r["reply_to_id"]})
+    if reply_ids:
+        marks = ",".join("?" * len(reply_ids))
+        for o in conn.execute(
+            f"SELECT id, author_name, text, deleted_at FROM chat_messages WHERE id IN ({marks})",
+            reply_ids,
+        ).fetchall():
+            reply_map[o["id"]] = {
+                "id": o["id"],
+                "author_name": o["author_name"],
+                "text": "" if o["deleted_at"] else o["text"],
+                "deleted": bool(o["deleted_at"]),
+            }
+    reactions_map: dict[int, list[dict]] = {}
+    ids = [r["id"] for r in rows]
+    if ids:
+        marks = ",".join("?" * len(ids))
+        for r in conn.execute(
+            f"""
+            SELECT message_id, emoji, COUNT(*) AS c,
+                   SUM(CASE WHEN device_id = ? THEN 1 ELSE 0 END) AS mine
+            FROM chat_reactions WHERE message_id IN ({marks})
+            GROUP BY message_id, emoji ORDER BY emoji
+            """,
+            (me_id, *ids),
+        ).fetchall():
+            reactions_map.setdefault(r["message_id"], []).append(
+                {"emoji": r["emoji"], "count": r["c"], "mine": bool(r["mine"])}
+            )
+    return reply_map, reactions_map
+
+
+def _serialize(conn, row, me_id: int, prefetched=None) -> dict:
     reply = None
     if row["reply_to_id"]:
-        orig = conn.execute(
-            "SELECT id, author_name, text, deleted_at FROM chat_messages WHERE id = ?",
-            (row["reply_to_id"],),
-        ).fetchone()
-        if orig is not None:
-            reply = {
-                "id": orig["id"],
-                "author_name": orig["author_name"],
-                "text": "" if orig["deleted_at"] else orig["text"],
-                "deleted": bool(orig["deleted_at"]),
-            }
-    reactions = [
-        {"emoji": r["emoji"], "count": r["c"], "mine": bool(r["mine"])}
-        for r in conn.execute(
-            """
-            SELECT emoji, COUNT(*) AS c,
-                   SUM(CASE WHEN device_id = ? THEN 1 ELSE 0 END) AS mine
-            FROM chat_reactions WHERE message_id = ?
-            GROUP BY emoji ORDER BY emoji
-            """,
-            (me_id, row["id"]),
-        ).fetchall()
-    ]
+        if prefetched is not None:
+            reply = prefetched[0].get(row["reply_to_id"])
+        else:
+            orig = conn.execute(
+                "SELECT id, author_name, text, deleted_at FROM chat_messages WHERE id = ?",
+                (row["reply_to_id"],),
+            ).fetchone()
+            if orig is not None:
+                reply = {
+                    "id": orig["id"],
+                    "author_name": orig["author_name"],
+                    "text": "" if orig["deleted_at"] else orig["text"],
+                    "deleted": bool(orig["deleted_at"]),
+                }
+    if prefetched is not None:
+        reactions = prefetched[1].get(row["id"], [])
+    else:
+        reactions = [
+            {"emoji": r["emoji"], "count": r["c"], "mine": bool(r["mine"])}
+            for r in conn.execute(
+                """
+                SELECT emoji, COUNT(*) AS c,
+                       SUM(CASE WHEN device_id = ? THEN 1 ELSE 0 END) AS mine
+                FROM chat_reactions WHERE message_id = ?
+                GROUP BY emoji ORDER BY emoji
+                """,
+                (me_id, row["id"]),
+            ).fetchall()
+        ]
     return {
         "id": row["id"],
         "device_id": row["device_id"],
@@ -250,6 +353,7 @@ def list_chat(
     after_id: int = 0,
     before_id: int = 0,
     updated_after: str = "",
+    since: str = "",
     limit: int = 50,
     conn=Depends(get_conn),
 ):
@@ -259,24 +363,47 @@ def list_chat(
     limit = max(1, min(limit, 100))
     now = _now()
 
+    fetch_limit = limit + 1  # +1 строка, чтобы вычислить has_more
     if before_id:
-        rows = conn.execute(
+        raw = conn.execute(
             "SELECT * FROM chat_messages WHERE id < ? ORDER BY id DESC LIMIT ?",
-            (before_id, limit),
-        ).fetchall()[::-1]
+            (before_id, fetch_limit),
+        ).fetchall()
+        has_more = len(raw) > limit
+        rows = raw[:limit][::-1]
+    elif since:
+        # Кортежный курсор (updated_at, id): не теряет правки в ту же миллисекунду,
+        # что и предыдущий курсор (старая схема с одной updated_at их пропускала).
+        ts_raw, sep, id_raw = since.rpartition("|")
+        cursor_ts = ts_raw if sep else ""
+        cursor_id = int(id_raw) if sep and id_raw.isdigit() else 0
+        raw = conn.execute(
+            """
+            SELECT * FROM chat_messages
+            WHERE updated_at > ? OR (updated_at = ? AND id >= ?)
+            ORDER BY updated_at ASC, id ASC LIMIT ?
+            """,
+            (cursor_ts, cursor_ts, cursor_id, fetch_limit),
+        ).fetchall()
+        has_more = len(raw) > limit
+        rows = raw[:limit]
     elif after_id or updated_after:
-        rows = conn.execute(
+        raw = conn.execute(
             """
             SELECT * FROM chat_messages
             WHERE id > ? OR (? != '' AND updated_at > ?)
             ORDER BY id ASC LIMIT ?
             """,
-            (after_id, updated_after, updated_after, limit),
+            (after_id, updated_after, updated_after, fetch_limit),
         ).fetchall()
+        has_more = len(raw) > limit
+        rows = raw[:limit]
     else:
-        rows = conn.execute(
-            "SELECT * FROM chat_messages ORDER BY id DESC LIMIT ?", (limit,)
-        ).fetchall()[::-1]
+        raw = conn.execute(
+            "SELECT * FROM chat_messages ORDER BY id DESC LIMIT ?", (fetch_limit,)
+        ).fetchall()
+        has_more = len(raw) > limit
+        rows = raw[:limit][::-1]
 
     read_row = conn.execute(
         "SELECT last_read_id FROM chat_reads WHERE device_id = ?", (me,)
@@ -305,14 +432,22 @@ def list_chat(
         ).fetchall()
     ]
 
+    prefetched = _prefetch(conn, rows, me)
+    if rows:
+        nxt = max(rows, key=lambda r: (r["updated_at"], r["id"]))
+        next_cursor = f"{nxt['updated_at']}|{nxt['id']}"
+    else:
+        next_cursor = since
     return {
-        "messages": [_serialize(conn, r, me) for r in rows],
+        "messages": [_serialize(conn, r, me, prefetched) for r in rows],
         "members": _members(conn),
         "typing": typing,
         "my_last_read_id": my_last_read,
         "latest_id": latest_id,
         "unread_count": unread,
         "server_now": now,
+        "next_cursor": next_cursor,
+        "has_more": has_more,
     }
 
 
@@ -345,6 +480,8 @@ async def send_message(payload: SendIn, request: Request, conn=Depends(get_conn)
 @router.patch("/{message_id}")
 async def edit_message(message_id: int, payload: EditIn, request: Request, conn=Depends(get_conn)):
     device = _device(conn, request)
+    if _mutation_limited(device["id"]):
+        raise HTTPException(status_code=429, detail="too_many_requests")
     row = _message_row(conn, message_id)
     if row["device_id"] != device["id"]:
         raise HTTPException(status_code=403, detail="forbidden")
@@ -367,6 +504,8 @@ async def edit_message(message_id: int, payload: EditIn, request: Request, conn=
 @router.delete("/{message_id}")
 async def delete_message(message_id: int, request: Request, conn=Depends(get_conn)):
     device = _device(conn, request)
+    if _mutation_limited(device["id"]):
+        raise HTTPException(status_code=429, detail="too_many_requests")
     row = _message_row(conn, message_id)
     if row["device_id"] != device["id"]:
         raise HTTPException(status_code=403, detail="forbidden")
@@ -388,6 +527,8 @@ async def toggle_reaction(
     message_id: int, payload: ReactionIn, request: Request, conn=Depends(get_conn)
 ):
     device = _device(conn, request)
+    if _mutation_limited(device["id"]):
+        raise HTTPException(status_code=429, detail="too_many_requests")
     row = _message_row(conn, message_id)
     if row["deleted_at"]:
         raise HTTPException(status_code=400, detail="already_deleted")
@@ -423,6 +564,8 @@ async def toggle_reaction(
 @router.post("/read")
 def mark_read(payload: ReadIn, request: Request, conn=Depends(get_conn)):
     device = _device(conn, request)
+    if _mutation_limited(device["id"]):
+        raise HTTPException(status_code=429, detail="too_many_requests")
     latest_row = conn.execute("SELECT MAX(id) AS m FROM chat_messages").fetchone()
     latest_id = latest_row["m"] or 0
     target = max(0, min(payload.last_read_id, latest_id))
@@ -446,6 +589,8 @@ def mark_read(payload: ReadIn, request: Request, conn=Depends(get_conn)):
 @router.post("/typing")
 async def set_typing(request: Request, conn=Depends(get_conn)):
     device = _device(conn, request)
+    if _typing_throttled(device["id"]):
+        return {"ok": True}
     now_dt = datetime.now(timezone.utc)
     until = (now_dt + timedelta(seconds=6)).isoformat(timespec="milliseconds")
     now = now_dt.isoformat(timespec="milliseconds")

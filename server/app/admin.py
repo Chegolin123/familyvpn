@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
+from . import chat as _chat
 from . import db, peers, security
 from .deps import get_conn
 
@@ -311,7 +312,7 @@ async def device_rotate(device_id: int, request: Request, conn=Depends(get_conn)
         )
         db.bump_rev(conn)
         db.add_event(conn, "device_rotate", f"{device['name']} ({device['ip']})")
-        peers.write_peers(conn, request.app.state.config.shared_dir)
+    peers.write_peers(conn, request.app.state.config.shared_dir)
     return _redirect(
         "/admin",
         f"Профиль «{device['name']}» перевыпущен — приложение подхватит новый PSK при обновлении",
@@ -331,7 +332,8 @@ async def device_revoke(device_id: int, request: Request, conn=Depends(get_conn)
         )
         db.bump_rev(conn)
         db.add_event(conn, "device_revoke", f"{device['name']} ({device['ip']})")
-        peers.write_peers(conn, request.app.state.config.shared_dir)
+    peers.write_peers(conn, request.app.state.config.shared_dir)
+    await _chat._manager.kick(device_id)
     return _redirect("/admin", f"Устройство «{device['name']}» отозвано")
 
 
@@ -345,7 +347,7 @@ async def device_restore(device_id: int, request: Request, conn=Depends(get_conn
         conn.execute("UPDATE devices SET revoked_at = NULL WHERE id = ?", (device_id,))
         db.bump_rev(conn)
         db.add_event(conn, "device_restore", f"{device['name']} ({device['ip']})")
-        peers.write_peers(conn, request.app.state.config.shared_dir)
+    peers.write_peers(conn, request.app.state.config.shared_dir)
     return _redirect("/admin", f"Устройство «{device['name']}» восстановлено")
 
 
@@ -356,10 +358,11 @@ async def device_delete(device_id: int, request: Request, conn=Depends(get_conn)
     _check_csrf(request, form)
     device = _device_or_404(conn, device_id)
     with conn:
-        conn.execute("DELETE FROM devices WHERE id = ?", (device_id,))
+        db.delete_device(conn, device_id)
         db.bump_rev(conn)
         db.add_event(conn, "device_delete", f"{device['name']} ({device['ip']})")
-        peers.write_peers(conn, request.app.state.config.shared_dir)
+    peers.write_peers(conn, request.app.state.config.shared_dir)
+    await _chat._manager.kick(device_id)
     return _redirect("/admin", f"Устройство «{device['name']}» удалено")
 
 
@@ -370,6 +373,9 @@ def _network_values(row) -> dict:
         "dns1": row["dns1"],
         "dns2": row["dns2"],
         "mtu": row["mtu"],
+        "persistent_keepalive": (
+            row["persistent_keepalive"] if "persistent_keepalive" in row.keys() else 15
+        ),
         "server_pubkey": row["server_pubkey"],
         "subnet": row["subnet"],
         "allowed_ips": "\n".join(json.loads(row["allowed_ips_json"])),
@@ -403,7 +409,16 @@ async def network_save(request: Request, conn=Depends(get_conn)):
 
     raw = {
         key: str(form.get(key, "")).strip()
-        for key in ("endpoint_host", "endpoint_port", "dns1", "dns2", "mtu", "server_pubkey", "subnet")
+        for key in (
+            "endpoint_host",
+            "endpoint_port",
+            "dns1",
+            "dns2",
+            "mtu",
+            "persistent_keepalive",
+            "server_pubkey",
+            "subnet",
+        )
     }
     raw["allowed_ips"] = str(form.get("allowed_ips", ""))
     awg_in: dict = {}
@@ -429,6 +444,16 @@ async def network_save(request: Request, conn=Depends(get_conn)):
         if not 576 <= mtu <= 1500:
             raise ValueError("MTU вне диапазона 576..1500")
 
+        if raw["persistent_keepalive"] == "":
+            persistent_keepalive = None  # пустое поле формы — оставить текущее значение ниже
+        else:
+            try:
+                persistent_keepalive = int(raw["persistent_keepalive"])
+            except ValueError:
+                raise ValueError("PersistentKeepalive должен быть числом")
+            if not 0 <= persistent_keepalive <= 300:
+                raise ValueError("PersistentKeepalive вне диапазона 0..300")
+
         for key in ("dns1", "dns2"):
             if raw[key]:
                 try:
@@ -445,6 +470,12 @@ async def network_save(request: Request, conn=Depends(get_conn)):
 
         subnet = security.validate_subnet(raw["subnet"])
         current = db.get_settings(conn)
+        if persistent_keepalive is None:
+            persistent_keepalive = (
+                current["persistent_keepalive"]
+                if "persistent_keepalive" in current.keys()
+                else 15
+            )
         if subnet != current["subnet"]:
             devices_total = conn.execute("SELECT COUNT(*) AS n FROM devices").fetchone()["n"]
             if devices_total:
@@ -460,13 +491,15 @@ async def network_save(request: Request, conn=Depends(get_conn)):
         with conn:
             conn.execute(
                 "UPDATE settings SET endpoint_host=?, endpoint_port=?, dns1=?, dns2=?, mtu=?, "
-                "server_pubkey=?, awg_json=?, allowed_ips_json=?, subnet=?, rev=rev+1, updated_at=? WHERE id=1",
+                "persistent_keepalive=?, server_pubkey=?, awg_json=?, allowed_ips_json=?, subnet=?, "
+                "rev=rev+1, updated_at=? WHERE id=1",
                 (
                     host,
                     port,
                     raw["dns1"],
                     raw["dns2"],
                     mtu,
+                    persistent_keepalive,
                     server_pubkey,
                     json.dumps(awg, ensure_ascii=False),
                     json.dumps(allowed),
@@ -476,7 +509,7 @@ async def network_save(request: Request, conn=Depends(get_conn)):
             )
             rev = db.get_settings(conn)["rev"]
             db.add_event(conn, "network_update", f"rev={rev}")
-            peers.write_peers(conn, request.app.state.config.shared_dir)
+        peers.write_peers(conn, request.app.state.config.shared_dir)
         return _redirect(
             "/admin/network",
             "Настройки сети опубликованы — приложения получат изменения при обновлении профиля",

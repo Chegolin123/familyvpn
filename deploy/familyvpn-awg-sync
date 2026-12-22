@@ -115,7 +115,7 @@ def validate_awg(raw) -> dict:
     return out
 
 
-def validate_peers(data) -> tuple[int, ipaddress.IPv4Network, dict, list[dict]]:
+def validate_peers(data) -> tuple[int, ipaddress.IPv4Network, dict, list[dict], int, int]:
     if not isinstance(data, dict):
         raise ValueError("корень: ожидается объект")
     iface = data.get("interface")
@@ -129,6 +129,18 @@ def validate_peers(data) -> tuple[int, ipaddress.IPv4Network, dict, list[dict]]:
         raise ValueError("endpoint_port: ожидается целое")
     if not 1 <= port <= 65535:
         raise ValueError("endpoint_port: вне диапазона 1..65535")
+    try:
+        mtu = int(iface.get("mtu") or 1280)
+    except (TypeError, ValueError):
+        raise ValueError("mtu: ожидается целое")
+    if not 576 <= mtu <= 1500:
+        raise ValueError("mtu: вне диапазона 576..1500")
+    try:
+        keepalive = int(iface.get("persistent_keepalive", 15))
+    except (TypeError, ValueError):
+        raise ValueError("persistent_keepalive: ожидается целое")
+    if not 0 <= keepalive <= 300:
+        raise ValueError("persistent_keepalive: вне диапазона 0..300")
     subnet_raw = str(iface.get("subnet") or "10.10.9.0/24")
     try:
         net = ipaddress.ip_network(subnet_raw, strict=False)
@@ -176,7 +188,7 @@ def validate_peers(data) -> tuple[int, ipaddress.IPv4Network, dict, list[dict]]:
                 "allowed_ip": f"{addr}/32",
             }
         )
-    return port, net, awg, out
+    return port, net, awg, out, mtu, keepalive
 
 
 def awg_lines(awg: dict) -> list[str]:
@@ -221,7 +233,7 @@ def main() -> int:
         return 0
     try:
         data = json.loads(PEERS_JSON.read_text(encoding="utf-8"))
-        port, net, awg, peers = validate_peers(data)
+        port, net, awg, peers, mtu, keepalive = validate_peers(data)
     except (OSError, ValueError) as exc:
         print(f"peers.json отклонён: {exc}", file=sys.stderr)
         return 1
@@ -250,7 +262,7 @@ def main() -> int:
 
     full = ["[Interface]"] + base_if + [
         f"Address = {server_ip}/{net.prefixlen}",
-        "MTU = 1280",
+        f"MTU = {mtu}",
     ] + awg_lines(awg) + [
         f"PostUp = {post_up}",
         f"PostDown = {post_down}",
@@ -261,7 +273,7 @@ def main() -> int:
             f"PublicKey = {peer['pubkey']}",
             f"PresharedKey = {peer['psk']}",
             f"AllowedIPs = {peer['allowed_ip']}",
-            "PersistentKeepalive = 15",
+            f"PersistentKeepalive = {keepalive}",
         ]
 
     # awg syncconf принимает stripped-конфиг: без Address/MTU/PostUp/PostDown.
@@ -272,7 +284,7 @@ def main() -> int:
             f"PublicKey = {peer['pubkey']}",
             f"PresharedKey = {peer['psk']}",
             f"AllowedIPs = {peer['allowed_ip']}",
-            "PersistentKeepalive = 15",
+            f"PersistentKeepalive = {keepalive}",
         ]
 
     AWG_DIR.mkdir(parents=True, exist_ok=True)

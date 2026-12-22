@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS devices (
     psk TEXT NOT NULL,
     ip TEXT NOT NULL UNIQUE,
     token_hash TEXT NOT NULL UNIQUE,
+    prev_token_hash TEXT,
+    prev_token_until TEXT,
     revoked_at TEXT,
     created_at TEXT NOT NULL,
     last_seen_at TEXT
@@ -117,6 +119,11 @@ def init_db(cfg: Config) -> None:
                 conn.execute(
                     "ALTER TABLE settings ADD COLUMN persistent_keepalive INTEGER NOT NULL DEFAULT 15"
                 )
+            dev_columns = {r[1] for r in conn.execute("PRAGMA table_info(devices)")}
+            if "prev_token_hash" not in dev_columns:
+                conn.execute("ALTER TABLE devices ADD COLUMN prev_token_hash TEXT")
+            if "prev_token_until" not in dev_columns:
+                conn.execute("ALTER TABLE devices ADD COLUMN prev_token_until TEXT")
             row = conn.execute("SELECT id FROM settings WHERE id = 1").fetchone()
             if row is None:
                 conn.execute(
@@ -175,6 +182,31 @@ def list_devices(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 
 def get_device(conn: sqlite3.Connection, device_id: int) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
+
+
+def find_device_by_token(conn: sqlite3.Connection, token_hash: str) -> sqlite3.Row | None:
+    """Устройство по хэшу токена: сначала текущий, затем предыдущий в пределах grace-периода ротации."""
+    if not token_hash:
+        return None
+    row = conn.execute(
+        "SELECT * FROM devices WHERE token_hash = ?", (token_hash,)
+    ).fetchone()
+    if row is not None:
+        return row
+    row = conn.execute(
+        "SELECT * FROM devices WHERE prev_token_hash = ? AND prev_token_until > ?",
+        (token_hash, utcnow()),
+    ).fetchone()
+    return row
+
+
+def delete_device(conn: sqlite3.Connection, device_id: int) -> None:
+    """Полное удаление устройства вместе с его историей чата (вызывать внутри транзакции)."""
+    conn.execute("DELETE FROM chat_reactions WHERE device_id = ?", (device_id,))
+    conn.execute("DELETE FROM chat_reads WHERE device_id = ?", (device_id,))
+    conn.execute("DELETE FROM chat_typing WHERE device_id = ?", (device_id,))
+    conn.execute("DELETE FROM chat_messages WHERE device_id = ?", (device_id,))
+    conn.execute("DELETE FROM devices WHERE id = ?", (device_id,))
 
 
 def list_invites(conn: sqlite3.Connection) -> list[sqlite3.Row]:

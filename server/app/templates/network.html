@@ -17,6 +17,7 @@
     <label>DNS 1<input name="dns1" value="{{ values.dns1 }}"></label>
     <label>DNS 2<input name="dns2" value="{{ values.dns2 }}"></label>
     <label>MTU<input name="mtu" value="{{ values.mtu }}" required inputmode="numeric"></label>
+    <label>PersistentKeepalive (сек; 0 — выкл)<input name="persistent_keepalive" value="{{ values.persistent_keepalive }}" required inputmode="numeric"></label>
     <label class="wide">Публичный ключ сервера (base64)<input name="server_pubkey" value="{{ values.server_pubkey }}" required></label>
 
     <h2 class="wide">Маршруты (AllowedIPs)</h2>

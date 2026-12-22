@@ -18,7 +18,7 @@ from conftest import (
 
 
 def test_normalize_and_format_code():
-    assert security.normalize_code("abcd-2345") == "ABCD2345"
+    assert security.normalize_code("abcd-2345-longcode99") == "ABCD2345LONGCODE99"
     assert security.normalize_code("  ab cd 2345 ") == "ABCD2345"
     assert security.format_code("abcd2345") == "ABCD-2345"
     assert security.format_code("short") == "SHORT"
@@ -96,9 +96,9 @@ def test_clean_awg():
 
 
 def test_build_peers_payload_only_active(conn, app_cfg, client):
-    insert_invite(conn, "ABCD2345", max_uses=3)
-    enroll_device(client, "ABCD2345", PUBKEY_1, "Один")
-    enroll_device(client, "ABCD2345", PUBKEY_2, "Два")
+    insert_invite(conn, "ABCD2345LONGCODE99", max_uses=3)
+    enroll_device(client, "ABCD2345LONGCODE99", PUBKEY_1, "Один")
+    enroll_device(client, "ABCD2345LONGCODE99", PUBKEY_2, "Два")
     with conn:
         conn.execute(
             "UPDATE devices SET revoked_at = ? WHERE ip = ?", (db.utcnow(), "10.10.9.2")

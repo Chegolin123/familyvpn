@@ -64,8 +64,8 @@ def test_clean_awg_rejects_control_chars():
 
 
 def test_network_rejects_subnet_change_with_devices(client, app_cfg, conn):
-    insert_invite(conn, "ABCD2345")
-    enroll_device(client, "ABCD2345", PUBKEY_1)
+    insert_invite(conn, "ABCD2345LONGCODE99")
+    enroll_device(client, "ABCD2345LONGCODE99", PUBKEY_1)
     csrf = admin_login(client, app_cfg.admin_password)
     r = client.post(
         "/admin/network",

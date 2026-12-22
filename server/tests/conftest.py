@@ -66,7 +66,7 @@ def conn(app_cfg: Config):
 
 
 def insert_invite(
-    conn, code: str = "TESTCODE", *, label: str = "Тест", max_uses: int = 1, revoked: bool = False
+    conn, code: str = "TESTCODELONG123456", *, label: str = "Тест", max_uses: int = 1, revoked: bool = False
 ) -> int:
     now = db.utcnow()
     with conn:

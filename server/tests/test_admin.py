@@ -139,8 +139,8 @@ def test_admin_invite_revoke(client, app_cfg, conn):
 
 
 def test_admin_device_lifecycle(client, app_cfg, conn):
-    insert_invite(conn, "ABCD2345")
-    token = enroll_device(client, "ABCD2345", PUBKEY_1, "Телефон").json()["token"]
+    insert_invite(conn, "ABCD2345LONGCODE99")
+    token = enroll_device(client, "ABCD2345LONGCODE99", PUBKEY_1, "Телефон").json()["token"]
     p1 = client.get("/api/v1/profile", headers=auth(token)).json()
     csrf = admin_login(client, app_cfg.admin_password)
 
@@ -188,8 +188,8 @@ def test_admin_csrf_required(client, app_cfg):
 
 
 def test_admin_network_save_and_profile_update(client, app_cfg, conn):
-    insert_invite(conn, "ABCD2345")
-    token = enroll_device(client, "ABCD2345", PUBKEY_1).json()["token"]
+    insert_invite(conn, "ABCD2345LONGCODE99")
+    token = enroll_device(client, "ABCD2345LONGCODE99", PUBKEY_1).json()["token"]
     csrf = admin_login(client, app_cfg.admin_password)
 
     page = client.get("/admin/network")
@@ -267,3 +267,18 @@ def test_root_redirect(client):
     r = client.get("/", follow_redirects=False)
     assert r.status_code == 307
     assert r.headers["location"] == "/admin"
+
+
+def test_network_save_persistent_keepalive(client, app_cfg, conn):
+    csrf = admin_login(client, app_cfg.admin_password)
+    r = client.post(
+        "/admin/network",
+        data=network_form(csrf, persistent_keepalive="25"),
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    row = conn.execute("SELECT persistent_keepalive, mtu FROM settings WHERE id = 1").fetchone()
+    assert row["persistent_keepalive"] == 25
+    payload = read_peers(app_cfg)
+    assert payload["interface"]["persistent_keepalive"] == 25
+    assert payload["interface"]["mtu"] == 1280

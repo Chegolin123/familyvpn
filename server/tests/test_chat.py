@@ -3,15 +3,15 @@ from __future__ import annotations
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
-from conftest import PUBKEY_1, PUBKEY_2, auth, enroll_device, insert_invite
+from conftest import PUBKEY_1, PUBKEY_2, admin_login, auth, enroll_device, insert_invite
 
 
 @pytest.fixture()
 def two_devices(client, conn):
-    insert_invite(conn, "FAMCODE1")
-    insert_invite(conn, "FAMCODE2")
-    token_a = enroll_device(client, "FAMCODE1", PUBKEY_1, "Телефон мамы").json()["token"]
-    token_b = enroll_device(client, "FAMCODE2", PUBKEY_2, "Galaxy A55").json()["token"]
+    insert_invite(conn, "FAMCODE1LONGCODE99")
+    insert_invite(conn, "FAMCODE2LONGCODE99")
+    token_a = enroll_device(client, "FAMCODE1LONGCODE99", PUBKEY_1, "Телефон мамы").json()["token"]
+    token_b = enroll_device(client, "FAMCODE2LONGCODE99", PUBKEY_2, "Galaxy A55").json()["token"]
     return token_a, token_b
 
 
@@ -172,3 +172,108 @@ def test_ws_rejected_without_valid_token(client, two_devices):
         with client.websocket_connect("/api/v1/chat/ws?token=not-a-token") as ws:
             ws.receive_json()
     assert exc_info.value.code == 4401
+
+
+def test_ws_header_auth(client, two_devices):
+    token_a, _ = two_devices
+    with client.websocket_connect("/api/v1/chat/ws", headers=auth(token_a)) as ws:
+        ws.send_text("ping")
+        assert ws.receive_json() == {"type": "pong"}
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with client.websocket_connect("/api/v1/chat/ws", headers=auth("bad-token")) as ws:
+            ws.receive_json()
+    assert exc_info.value.code == 4401
+
+
+def test_ws_kick_on_revoke(client, two_devices, app_cfg):
+    token_a, _ = two_devices
+    device_id = client.get("/api/v1/profile", headers=auth(token_a)).json()["device"]["id"]
+    with client.websocket_connect(f"/api/v1/chat/ws?token={token_a}") as ws_a:
+        csrf = admin_login(client, app_cfg.admin_password)
+        r = client.post(
+            f"/admin/devices/{device_id}/revoke",
+            data={"csrf": csrf},
+            follow_redirects=False,
+        )
+        assert r.status_code == 303
+        with pytest.raises(WebSocketDisconnect) as exc_info:
+            ws_a.receive_text()
+        assert exc_info.value.code == 4401
+
+
+def test_since_cursor_pagination_and_edit(client, two_devices):
+    token_a, token_b = two_devices
+    sent = [send(client, token_a, f"сообщение {i}").json() for i in range(5)]
+    # Семантика курсора (>=): страница включает сам элемент курсора; клиент дедуплицирует по id.
+    first_cursor = f"{sent[0]['updated_at']}|{sent[0]['id']}"
+    page1 = client.get(
+        "/api/v1/chat", params={"limit": 2, "since": first_cursor}, headers=auth(token_b)
+    ).json()
+    assert [m["id"] for m in page1["messages"]] == [sent[0]["id"], sent[1]["id"]]
+    assert page1["has_more"] is True
+    page2 = client.get(
+        "/api/v1/chat",
+        params={"limit": 2, "since": page1["next_cursor"]},
+        headers=auth(token_b),
+    ).json()
+    assert [m["id"] for m in page2["messages"]] == [sent[1]["id"], sent[2]["id"]]
+    # проходим до последнего как клиент синхронизации
+    cursor = page2["next_cursor"]
+    last_page = None
+    for _ in range(6):
+        last_page = client.get(
+            "/api/v1/chat", params={"limit": 2, "since": cursor}, headers=auth(token_b)
+        ).json()
+        if not last_page["has_more"]:
+            break
+        cursor = last_page["next_cursor"]
+    assert last_page["has_more"] is False
+    # правка самого первого сообщения должна догнаться курсором по updated_at
+    edited = client.patch(
+        f"/api/v1/chat/{sent[0]['id']}",
+        json={"text": "отредактировано"},
+        headers=auth(token_a),
+    )
+    assert edited.status_code == 200
+    page3 = client.get(
+        "/api/v1/chat",
+        params={"since": last_page["next_cursor"]},
+        headers=auth(token_b),
+    ).json()
+    # >=-семантика: сам элемент курсора (sent[4]) приходит снова, затем отредактированный sent[0]
+    assert [m["id"] for m in page3["messages"]] == [sent[4]["id"], sent[0]["id"]]
+    assert page3["messages"][-1]["text"] == "отредактировано"
+
+
+def test_delete_device_with_chat_history(client, two_devices, app_cfg):
+    token_a, token_b = two_devices
+    send(client, token_a, "сообщение для удаления")
+    device_id = client.get("/api/v1/profile", headers=auth(token_a)).json()["device"]["id"]
+    csrf = admin_login(client, app_cfg.admin_password)
+    r = client.post(
+        f"/admin/devices/{device_id}/delete",
+        data={"csrf": csrf},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert client.get("/api/v1/chat", headers=auth(token_a)).status_code == 401
+    msgs = client.get("/api/v1/chat", headers=auth(token_b)).json()["messages"]
+    assert msgs == []
+
+
+def test_mutation_rate_limit(client, two_devices):
+    from app import chat as chat_mod
+
+    chat_mod._mutation_stamps.clear()
+    token_a, _ = two_devices
+    mid = send(client, token_a, "для реакций").json()["id"]
+    codes = [
+        client.post(
+            f"/api/v1/chat/{mid}/reactions",
+            json={"emoji": "❤️"},
+            headers=auth(token_a),
+        ).status_code
+        for _ in range(31)
+    ]
+    assert codes[:30] == [200] * 30
+    assert codes[30] == 429
