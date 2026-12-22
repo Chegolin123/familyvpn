@@ -59,6 +59,14 @@ class VpnManager(context: Context) {
     @Volatile
     private var desiredUp = false
 
+    /**
+     * Нажатие «Отключить», ожидающее stateLock (H3): disconnect() выставляет
+     * флаг ДО входа в лок, и запланированный рестарт, держа лок, между DOWN
+     * и UP проверяет его и не поднимает туннель обратно.
+     */
+    @Volatile
+    private var cancelRequested = false
+
     @Volatile
     private var lastProfile: VpnProfile? = null
 
@@ -117,6 +125,7 @@ class VpnManager(context: Context) {
                 lastProfile = profile
                 lastPrivateKey = privateKeyBase64
                 desiredUp = true
+                cancelRequested = false
                 // Текущая сеть уже «обслужена» этим connect: её повторный
                 // onAvailable (в т.ч. начальный при регистрации) не должен
                 // запускать лишний рестарт.
@@ -153,13 +162,18 @@ class VpnManager(context: Context) {
         _state.value = backend.getState(tunnel)
     }
 
-    fun disconnect(): Result<Unit> = synchronized(stateLock) {
-        desiredUp = false
-        lastProfile = null
-        lastPrivateKey = null
-        pendingRestart?.cancel(false)
-        pendingRestart = null
-        disconnectInternal()
+    fun disconnect(): Result<Unit> {
+        // Флаг — ДО лока: запланированный рестарт уже под локом увидит его
+        // между DOWN и UP и не поднимет туннель после нашего отключения.
+        cancelRequested = true
+        return synchronized(stateLock) {
+            desiredUp = false
+            lastProfile = null
+            lastPrivateKey = null
+            pendingRestart?.cancel(false)
+            pendingRestart = null
+            disconnectInternal()
+        }
     }
 
     private fun scheduleRestart(networkKey: Long) {
@@ -203,9 +217,9 @@ class VpnManager(context: Context) {
             when (decision) {
                 is NetworkRestartPolicy.Decision.Restart -> Unit
                 is NetworkRestartPolicy.Decision.Skip -> {
-                    if (decision.reason == "handshake-fresh") {
-                        lastRestartNetworkKey = networkKey
-                    }
+                    // H2: handshake-fresh НЕ помечает сеть обслуженной — иначе
+                    // туннель, умерший на новом интерфейсе уже после свежего
+                    // handshake на старом, никогда не перезапустится на этой сети.
                     Log.i(LOG_TAG, "tunnel restart skipped: ${decision.reason}")
                     return
                 }
@@ -216,6 +230,10 @@ class VpnManager(context: Context) {
                 val down = disconnectInternal()
                 if (down.isFailure) {
                     Log.e(LOG_TAG, "tunnel restart: DOWN failed", down.exceptionOrNull())
+                    return@runCatching
+                }
+                if (cancelRequested) {
+                    Log.i(LOG_TAG, "tunnel restart aborted: user disconnect requested")
                     return@runCatching
                 }
                 val up = connectInternal(profile, privateKey)
@@ -260,6 +278,16 @@ class VpnManager(context: Context) {
         EXCLUDED_PACKAGE_CANDIDATES.filter { pkg ->
             runCatching { appContext.packageManager.getPackageInfo(pkg, 0) }.isSuccess
         }
+
+    /**
+     * Возраст последнего handshake в секундах или null, если его ещё не было
+     * либо backend не ответил. Используется фоновым refresh'ом профиля
+     * как признак stale-туннеля.
+     */
+    fun lastHandshakeAgeSec(): Long? = runCatching {
+        val ts = backend.getLastHandshake(tunnel)
+        if (ts > 0) (System.currentTimeMillis() / 1000 - ts).coerceAtLeast(0) else null
+    }.getOrNull()
 
     fun version(): String = runCatching { backend.version }.getOrDefault("unknown")
 

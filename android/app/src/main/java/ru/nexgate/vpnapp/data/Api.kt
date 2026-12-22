@@ -1,5 +1,6 @@
 package ru.nexgate.vpnapp.data
 
+import android.util.Log
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -30,6 +31,12 @@ sealed interface ChatMessageResult {
     data class Success(val message: ChatMessage) : ChatMessageResult
     data object Unauthorized : ChatMessageResult
     data class Failure(val message: String) : ChatMessageResult
+}
+
+sealed interface RotateTokenResult {
+    data class Success(val newToken: String) : RotateTokenResult
+    data object Unauthorized : RotateTokenResult
+    data class Failure(val message: String) : RotateTokenResult
 }
 
 sealed interface ChatOkResult {
@@ -79,28 +86,51 @@ class Api(baseUrl: String) {
     }
 
     fun profile(token: String, etag: String?): ProfileResult {
-        return try {
-            val builder = Request.Builder()
-                .url("$root/api/v1/profile")
-                .header("Authorization", "Bearer $token")
-            if (!etag.isNullOrBlank()) builder.header("If-None-Match", etag)
-            client.newCall(builder.build()).execute().use { response ->
-                when {
-                    response.code == 304 -> ProfileResult.NotModified
-                    response.isSuccessful -> {
-                        val text = response.body?.string().orEmpty()
-                        val rev = JSONObject(text).optInt("rev", 0)
-                        val newEtag = response.header("ETag") ?: "\"rev-$rev\""
-                        ProfileResult.Updated(text, rev, newEtag)
-                    }
-                    response.code == 401 -> ProfileResult.Unauthorized(
-                        detailOf(401, response.body?.string().orEmpty())
-                    )
-                    else -> ProfileResult.Failure("Сервер недоступен (HTTP ${response.code})")
+        val builder = Request.Builder()
+            .url("$root/api/v1/profile")
+            .header("Authorization", "Bearer $token")
+        if (!etag.isNullOrBlank()) builder.header("If-None-Match", etag)
+        val out = execute(builder.build(), retryOnFailure = true)
+            ?: return ProfileResult.Failure("Нет связи с сервером")
+        return when {
+            out.code == 304 -> ProfileResult.NotModified
+            out.code in 200..299 -> {
+                val rev = runCatching { JSONObject(out.text).optInt("rev", 0) }.getOrDefault(0)
+                val newEtag = out.etag ?: "\"rev-$rev\""
+                ProfileResult.Updated(out.text, rev, newEtag)
+            }
+            out.code == 401 -> ProfileResult.Unauthorized(detailOf(401, out.text))
+            else -> ProfileResult.Failure("Сервер недоступен (HTTP ${out.code})")
+        }
+    }
+
+    /**
+     * Ротация токена устройства: POST /api/v1/auth/rotate-token со старым
+     * токеном в Authorization. Ответ по контракту — новый токен один раз.
+     * Поле читаем широко (token/new_token/access_token), пока серверный агент
+     * финализирует имя. Ретраи не делаем: повторный вызов не нужен и дорог.
+     */
+    fun rotateToken(token: String): RotateTokenResult {
+        val body = "{}".toRequestBody(jsonMedia)
+        val request = Request.Builder()
+            .url("$root/api/v1/auth/rotate-token")
+            .header("Authorization", "Bearer $token")
+            .post(body)
+            .build()
+        val out = execute(request) ?: return RotateTokenResult.Failure("network")
+        return when {
+            out.code == 401 -> RotateTokenResult.Unauthorized
+            out.code in 200..299 -> {
+                val json = runCatching { JSONObject(out.text) }.getOrNull()
+                val newToken = listOf("token", "new_token", "access_token")
+                    .firstNotNullOfOrNull { json?.optString(it)?.takeIf { s -> s.isNotBlank() } }
+                if (newToken == null) {
+                    RotateTokenResult.Failure("bad_response")
+                } else {
+                    RotateTokenResult.Success(newToken)
                 }
             }
-        } catch (e: Exception) {
-            ProfileResult.Failure("Нет связи с сервером")
+            else -> RotateTokenResult.Failure("http_${out.code}")
         }
     }
 
@@ -127,7 +157,7 @@ class Api(baseUrl: String) {
             .header("Authorization", "Bearer $token")
             .get()
             .build()
-        val out = execute(request) ?: return ChatPageResult.Failure("Нет связи с сервером")
+        val out = execute(request, retryOnFailure = true) ?: return ChatPageResult.Failure("Нет связи с сервером")
         return when {
             out.code == 401 -> ChatPageResult.Unauthorized
             out.code in 200..299 -> runCatching {
@@ -201,14 +231,47 @@ class Api(baseUrl: String) {
         }
     }
 
-    private data class HttpOut(val code: Int, val text: String)
+    private data class HttpOut(val code: Int, val text: String, val etag: String? = null)
 
-    private fun execute(request: Request): HttpOut? = try {
-        client.newCall(request).execute().use { response ->
-            HttpOut(response.code, response.body?.string().orEmpty())
+    /**
+     * Один HTTP-вызов. При retryOnFailure=true (идемпотентные GET: profile/chatPage)
+     * сетевые исключения повторяются до 3 раз с паузой 400→800 мс.
+     * HTTP-статусы не ретраятся — это осмысленные ответы сервера.
+     */
+    private fun execute(request: Request, retryOnFailure: Boolean = false): HttpOut? {
+        val attempts = if (retryOnFailure) 3 else 1
+        var lastError: Exception? = null
+        for (attempt in 0 until attempts) {
+            try {
+                return client.newCall(request).execute().use { response ->
+                    HttpOut(
+                        response.code,
+                        response.body?.string().orEmpty(),
+                        response.header("ETag"),
+                    )
+                }
+            } catch (e: Exception) {
+                lastError = e
+                Log.w(
+                    TAG_API,
+                    "request failed path=${request.url.encodedPath} attempt=$attempt error=${e.javaClass.simpleName}",
+                )
+                if (attempt < attempts - 1) {
+                    try {
+                        Thread.sleep(400L shl attempt)
+                    } catch (ie: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
+                }
+            }
         }
-    } catch (e: Exception) {
-        null
+        Log.w(TAG_API, "request exhausted path=${request.url.encodedPath} error=${lastError?.javaClass?.simpleName}")
+        return null
+    }
+
+    private companion object {
+        const val TAG_API = "FamilyVPN-Api"
     }
 
     private fun detailOf(code: Int, body: String): String {

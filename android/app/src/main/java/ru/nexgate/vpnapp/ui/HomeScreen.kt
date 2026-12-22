@@ -1,7 +1,15 @@
 package ru.nexgate.vpnapp.ui
 
+import android.Manifest
 import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.net.VpnService
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -60,6 +68,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -117,8 +129,30 @@ private const val STALE_AFTER_MS = 180_000L
 private const val SLOW_CONNECT_MS = 20_000L
 
 private const val SLOW_CONNECT_TEXT =
-    "Проверьте, что включён Wi-Fi или мобильный интернет. Если интернет работает — " +
-        "отмените и подключитесь ещё раз."
+    "Похоже, нет связи с интернетом или сервером. Проверьте, что включён Wi-Fi или " +
+        "мобильный интернет. Если интернет работает — нажмите «Отменить» и подключитесь ещё раз."
+
+internal fun isBatteryUnrestricted(context: Context): Boolean =
+    (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)
+        ?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+
+private fun isNotificationsGranted(context: Context): Boolean =
+    Build.VERSION.SDK_INT < 33 ||
+        androidx.core.content.ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+
+/** Человеческий перевод сырых ошибок движка VPN для баннера на главном экране. */
+private fun mapEngineError(raw: String): String = when {
+    raw.contains("TUN_CREATION") ->
+        "Не удалось создать VPN-интерфейс на этом устройстве. Закройте и снова откройте приложение, затем попробуйте ещё раз."
+    raw.contains("BACKEND", ignoreCase = true) || raw.contains("движок", ignoreCase = true) ->
+        "Движок VPN не запустился. Закройте и снова откройте приложение, затем попробуйте ещё раз."
+    raw.contains("UnknownState", ignoreCase = true) ->
+        "VPN сейчас недоступен. Закройте и снова откройте приложение, затем попробуйте ещё раз."
+    else -> raw
+}
 
 @Composable
 fun HomeScreen(
@@ -151,6 +185,42 @@ fun HomeScreen(
             delay(30_000)
         }
     }
+    // Подсказки главного экрана: батарея (иначе Samsung убивает туннель в фоне)
+    // и разрешение на уведомления (объяснение ДО системного диалога, один запрос).
+    val uiPrefs = remember { UiPrefs(context) }
+    var batteryUnrestricted by remember { mutableStateOf(isBatteryUnrestricted(context)) }
+    var notifGranted by remember { mutableStateOf(isNotificationsGranted(context)) }
+    var notifAsked by remember { mutableStateOf(uiPrefs.askedNotifications) }
+    val homeNotifLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        notifGranted = granted
+        uiPrefs.askedNotifications = true
+        notifAsked = true
+    }
+    val homeLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(homeLifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                batteryUnrestricted = isBatteryUnrestricted(context)
+                notifGranted = isNotificationsGranted(context)
+                notifAsked = uiPrefs.askedNotifications
+            }
+        }
+        homeLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { homeLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    fun openAppDetails() {
+        runCatching {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", context.packageName, null),
+                )
+            )
+        }
+    }
+
     // Пользователь нажал «Отменить», пока шло долгое подключение: после обновления профиля не запускаем туннель.
     var cancelRequested by remember { mutableStateOf(false) }
     // Текст баннера сохраняется на время анимации исчезновения — баннер уходит плавно, а не мигает.
@@ -164,8 +234,9 @@ fun HomeScreen(
     var pillBottomPx by remember { mutableStateOf(0f) }
 
     fun showMessage(text: String?) {
-        message = text
-        if (text != null) lastMessage = text
+        val mapped = text?.let { mapEngineError(it) }
+        message = mapped
+        if (mapped != null) lastMessage = mapped
     }
 
     suspend fun doConnect() {
@@ -175,6 +246,12 @@ fun HomeScreen(
         try {
             val refreshed = graph.refreshProfile()
             if (refreshed == RefreshOutcome.Revoked) return
+            if (refreshed is RefreshOutcome.Error) {
+                showMessage(
+                    "Не удалось обновить настройки VPN (${refreshed.message}). " +
+                        "Пробую подключиться с прежними настройками."
+                )
+            }
             if (cancelRequested) return
             graph.connectNow()?.let { showMessage(it) }
         } finally {
@@ -199,7 +276,12 @@ fun HomeScreen(
         else scope.launch { doConnect() }
     }
 
-    LaunchedEffect(Unit) { graph.refreshProfile() }
+    LaunchedEffect(Unit) {
+        val outcome = graph.refreshProfile()
+        if (outcome is RefreshOutcome.Error) {
+            showMessage("Не удалось обновить настройки VPN: проверьте интернет и попробуйте позже.")
+        }
+    }
 
     LaunchedEffect(vpnState) {
         if (vpnState != Tunnel.State.UP) {
@@ -247,12 +329,22 @@ fun HomeScreen(
         slowConnect = true
     }
 
-    // Таймер сеанса: стартует, когда защита включилась, и сбрасывается, когда VPN выключен.
+    // Таймер сеанса: стартует при включении защиты. Короткий провал в Connecting/Off
+    // (авто-рестарт при смене сети) таймер НЕ сбрасывает — сброс только после
+    // ≥20 с разрыва или явного ручного отключения (см. onPrimary/onCancel).
+    var offSinceMs by remember { mutableStateOf(0L) }
     LaunchedEffect(state) {
-        if (state == VpnVisualState.Protected || state == VpnVisualState.Stale) {
-            if (sessionStart == null) sessionStart = System.currentTimeMillis()
-        } else {
-            sessionStart = null
+        when (state) {
+            VpnVisualState.Protected, VpnVisualState.Stale -> {
+                val nowMs = System.currentTimeMillis()
+                if (sessionStart == null || (offSinceMs > 0L && nowMs - offSinceMs >= 20_000L)) {
+                    sessionStart = nowMs
+                }
+                offSinceMs = 0L
+            }
+            else -> {
+                if (offSinceMs == 0L) offSinceMs = System.currentTimeMillis()
+            }
         }
     }
     val timerText = formatDuration(now - (sessionStart ?: now))
@@ -323,6 +415,8 @@ fun HomeScreen(
                             scope.launch {
                                 busy = true
                                 showMessage(null)
+                                sessionStart = null
+                                offSinceMs = 0L
                                 graph.disconnectNow()
                                 busy = false
                             }
@@ -340,12 +434,25 @@ fun HomeScreen(
                         if (up && !busy) {
                             scope.launch {
                                 busy = true
+                                sessionStart = null
+                                offSinceMs = 0L
                                 graph.disconnectNow()
                                 busy = false
                             }
                         }
                     },
                     onPillBottom = { pillBottomPx = it },
+                    showBatteryHint = !batteryUnrestricted,
+                    showNotifExplain = !notifGranted && !notifAsked,
+                    showNotifDenied = !notifGranted && notifAsked,
+                    reconnecting = sessionStart != null,
+                    onAllowBattery = { openAppDetails() },
+                    onAllowNotifications = {
+                        if (Build.VERSION.SDK_INT >= 33) {
+                            homeNotifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    },
+                    onOpenAppDetails = { openAppDetails() },
                 )
             },
             card = {
@@ -750,6 +857,13 @@ private fun HomeContent(
     onRetry: () -> Unit,
     onCancel: () -> Unit,
     onPillBottom: (Float) -> Unit,
+    showBatteryHint: Boolean,
+    showNotifExplain: Boolean,
+    showNotifDenied: Boolean,
+    reconnecting: Boolean,
+    onAllowBattery: () -> Unit,
+    onAllowNotifications: () -> Unit,
+    onOpenAppDetails: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val extras = LocalFamilyColors.current
@@ -808,7 +922,7 @@ private fun HomeContent(
                         compact = compact,
                     )
                     VpnVisualState.Connecting -> HeadlineText(
-                        title = "Подключение…",
+                        title = if (reconnecting) "Сеть сменилась, подключаемся заново…" else "Подключение…",
                         hint = if (slowConnect) {
                             "Что-то затянулось. Проверьте, включён ли интернет."
                         } else {
@@ -860,7 +974,7 @@ private fun HomeContent(
 
         HeroButton(
             text = when (state) {
-                VpnVisualState.Connecting -> "Подключение…"
+                VpnVisualState.Connecting -> "Отменить"
                 VpnVisualState.Protected, VpnVisualState.Stale -> "Отключить"
                 VpnVisualState.Off -> "Подключить"
             },
@@ -870,6 +984,34 @@ private fun HomeContent(
             compact = compact,
             onPillBottom = onPillBottom,
         )
+
+        // Подсказки, без которых на Samsung туннель и push умирают молча.
+        if (showBatteryHint) {
+            InlineBanner(
+                kind = BannerKind.Warning,
+                text = "Телефон может отключать VPN ради экономии батареи. Разрешите приложению работу без ограничений.",
+                modifier = Modifier.padding(top = 8.dp),
+                actionLabel = "Открыть настройки",
+                onAction = onAllowBattery,
+            )
+        }
+        if (showNotifExplain) {
+            InlineBanner(
+                kind = BannerKind.Warning,
+                text = "Разрешите уведомления, чтобы видеть новые сообщения сразу.",
+                modifier = Modifier.padding(top = 8.dp),
+                actionLabel = "Разрешить",
+                onAction = onAllowNotifications,
+            )
+        } else if (showNotifDenied) {
+            InlineBanner(
+                kind = BannerKind.Warning,
+                text = "Уведомления выключены — сообщения будут видны, только когда открыт чат.",
+                modifier = Modifier.padding(top = 8.dp),
+                actionLabel = "Открыть настройки",
+                onAction = onOpenAppDetails,
+            )
+        }
 
         // Ошибка важнее подсказки о долгом подключении. Баннер выезжает под кнопкой, поверх Земли.
         AnimatedVisibility(

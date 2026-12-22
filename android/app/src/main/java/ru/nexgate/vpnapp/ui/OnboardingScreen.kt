@@ -3,6 +3,8 @@ package ru.nexgate.vpnapp.ui
 import android.os.Build
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -15,6 +17,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,9 +66,7 @@ fun OnboardingScreen(graph: AppGraph, initialCode: String?, onCodeConsumed: () -
             onCodeConsumed()
         }
     }
-    val defaultName = remember {
-        "${Build.MANUFACTURER} ${Build.MODEL}".trim().replaceFirstChar { it.uppercase() }
-    }
+    val defaultName = "Мой телефон"
     var name by rememberSaveable { mutableStateOf(defaultName) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -163,11 +164,14 @@ fun OnboardingScreen(graph: AppGraph, initialCode: String?, onCodeConsumed: () -
                             Icon(Icons.Outlined.Cancel, contentDescription = "Очистить")
                         }
                     } else {
-                        IconButton(onClick = { pasteLink() }, enabled = !busy) {
+                        TextButton(onClick = { pasteLink() }, enabled = !busy) {
                             Icon(
                                 Icons.Outlined.ContentPaste,
-                                contentDescription = "Вставить ссылку из буфера обмена",
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
                             )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Вставить")
                         }
                     }
                 },
@@ -177,6 +181,8 @@ fun OnboardingScreen(graph: AppGraph, initialCode: String?, onCodeConsumed: () -
                 pasteHint != null -> pasteHint!!
                 looksWrong -> "Это не похоже на ссылку-приглашение. Скопируйте ссылку от владельца целиком."
                 token != null && linkInput.isNotBlank() -> "Приглашение распознано — можно подключать."
+                linkInput.isBlank() ->
+                    "Вставьте ссылку-приглашение от владельца — кнопка ниже станет активной."
                 else -> "Ссылка выглядит так: https://…/invite/…"
             }
             if (looksWrong) {

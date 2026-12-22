@@ -1,5 +1,9 @@
 package ru.nexgate.vpnapp.ui
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -30,6 +34,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -39,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -51,6 +57,17 @@ import ru.nexgate.vpnapp.data.update.UpdateCheckResult
 import ru.nexgate.vpnapp.data.update.UpdateChecker
 import ru.nexgate.vpnapp.data.update.UpdateConfig
 import java.io.File
+
+private fun openAppDetailsSettings(context: Context) {
+    runCatching {
+        context.startActivity(
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", context.packageName, null),
+            )
+        )
+    }
+}
 
 @Composable
 fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
@@ -70,6 +87,7 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
     var updateStatus by remember { mutableStateOf<String?>(null) }
     var updateFailed by remember { mutableStateOf(false) }
     var available by remember { mutableStateOf<UpdateCheckResult.Available?>(null) }
+    val batteryUnrestricted = remember { isBatteryUnrestricted(context) }
 
     fun checkUpdates() {
         if (updateBusy) return
@@ -109,7 +127,7 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
                 updateStatus = "Открываем установщик…"
                 runCatching { installer.install(target) }
                     .onFailure {
-                        updateStatus = "Не удалось открыть установщик: ${it.message}"
+                        updateStatus = "Не удалось открыть установщик. Попробуйте ещё раз."
                         updateFailed = true
                     }
             } else {
@@ -231,12 +249,26 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
             }
             Spacer(Modifier.height(16.dp))
 
+            if (!batteryUnrestricted) {
+                SectionCard(
+                    title = "Работа в фоновом режиме",
+                    subtitle = "Телефон может отключать VPN ради экономии батареи даже при включённой защите. Разрешите этому приложению работу без ограничений: Настройки приложения → Батарея → Без ограничений.",
+                ) {
+                    ActionButton(
+                        text = "Открыть настройки батареи",
+                        onClick = { openAppDetailsSettings(context) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+
             SectionCard(
                 title = "Настройки подключения",
                 subtitle = "Обновляются сами при каждом запуске. Если владелец что-то менял — можно обновить вручную.",
             ) {
                 ActionButton(
-                    text = if (busy) "Подождите…" else "Обновить сейчас",
+                    text = if (busy) "Подождите…" else "Обновить настройки VPN",
                     onClick = { refreshProfile() },
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !busy,
@@ -261,10 +293,11 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
             Spacer(Modifier.height(24.dp))
 
             // Опасное действие — отдельно, внизу и без акцентной заливки.
-            TextButton(
+            OutlinedButton(
                 onClick = { confirmForget = true },
                 modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.textButtonColors(contentColor = cs.error),
+                border = BorderStroke(1.dp, cs.error),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.error),
             ) {
                 Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))

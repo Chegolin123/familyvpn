@@ -46,19 +46,11 @@ class MainActivity : ComponentActivity() {
         )
         handleIntent(intent)
         val graph = (application as App).graph
-        // Зарегистрированное устройство: мгновенные push-уведомления чата и
-        // запрос разрешения на уведомления, если его ещё нет (Android 13+).
+        // Зарегистрированное устройство: поднимаем push-службу чата.
+        // Разрешение на уведомления НЕ запрашиваем здесь холодным диалогом:
+        // это делает UI с объяснением (карточка на Home / в чате).
         if (!graph.store.token.isNullOrBlank()) {
             runCatching { ChatPushService.start(this) }
-            if (Build.VERSION.SDK_INT >= 33 &&
-                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-                PackageManager.PERMISSION_GRANTED
-            ) {
-                // Совместимость с Activity.requestPermissions (не Compose-лаунчер) —
-                // срабатывает один раз на запуск, ChatScreen дублирует запрос при открытии.
-                @Suppress("DEPRECATION")
-                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
-            }
         }
         setContent {
             FamilyVpnTheme {

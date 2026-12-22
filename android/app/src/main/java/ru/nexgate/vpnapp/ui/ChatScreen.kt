@@ -1,6 +1,9 @@
 package ru.nexgate.vpnapp.ui
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -19,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -58,6 +62,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.Button
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
@@ -69,6 +74,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -89,6 +95,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
@@ -138,6 +145,15 @@ private val TimeFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 private val DateFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMMM yyyy", RuLocale)
 
 // ---------------- Чистая логика списка (покрыта юнит-тестами) ----------------
+
+/** Сообщение, принятое у пользователя офлайн и ещё не отправленное (очередь повторной отправки). */
+private data class PendingChat(
+    val id: Long,
+    val text: String,
+    val replyId: Long? = null,
+    val replyAuthor: String? = null,
+    val replyText: String? = null,
+)
 
 internal sealed interface ChatDisplayItem {
     data class DateHeader(val dayStartMs: Long) : ChatDisplayItem
@@ -274,8 +290,26 @@ fun ChatScreen(graph: AppGraph, profile: VpnProfile?, onBack: () -> Unit) {
     val myDeviceId = profile?.device?.id ?: 0L
     val clipboard = LocalClipboardManager.current
     val appContext = LocalContext.current
+    val uiPrefs = remember { UiPrefs(appContext) }
+    var notifGranted by remember { mutableStateOf(isChatNotificationsGranted(appContext)) }
+    var notifAsked by remember { mutableStateOf(uiPrefs.askedNotifications) }
     val notificationPermissionLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            notifGranted = granted
+            uiPrefs.askedNotifications = true
+            notifAsked = true
+        }
+
+    fun openChatAppDetails() {
+        runCatching {
+            appContext.startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", appContext.packageName, null),
+                )
+            )
+        }
+    }
 
     var messages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
     var members by remember { mutableStateOf<List<ChatMember>>(emptyList()) }
@@ -286,9 +320,12 @@ fun ChatScreen(graph: AppGraph, profile: VpnProfile?, onBack: () -> Unit) {
     var loadingOlder by remember { mutableStateOf(false) }
     var positioned by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
-    var input by remember { mutableStateOf(TextFieldValue("")) }
+    var input by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(""))
+    }
     var replyTo by remember { mutableStateOf<ChatMessage?>(null) }
     var editingId by remember { mutableStateOf<Long?>(null) }
+    var outbox by remember { mutableStateOf<List<PendingChat>>(emptyList()) }
     var sending by remember { mutableStateOf(false) }
     var showEmoji by remember { mutableStateOf(false) }
     var actionMessage by remember { mutableStateOf<ChatMessage?>(null) }
@@ -341,6 +378,37 @@ fun ChatScreen(graph: AppGraph, profile: VpnProfile?, onBack: () -> Unit) {
         }
     }
 
+    /** Одна попытка отправки pending-сообщения. Успех — пузырь заменяется серверным. */
+    suspend fun dispatchPending(item: PendingChat): Boolean {
+        return when (
+            val result = withContext(Dispatchers.IO) {
+                graph.api.chatSend(token, item.text, item.replyId)
+            }
+        ) {
+            is ChatMessageResult.Success -> {
+                messages = mergeChatMessages(messages, listOf(result.message))
+                outbox = outbox.filterNot { it.id == item.id }
+                errorText = null
+                graph.store.chatCacheJson = ChatJson.messagesToJson(messages)
+                true
+            }
+            ChatMessageResult.Unauthorized -> {
+                onUnauthorized()
+                false
+            }
+            is ChatMessageResult.Failure -> {
+                errorText = result.message
+                false
+            }
+        }
+    }
+
+    /** Сеть появилась (успешный опрос) — пробуем отправить голову очереди. */
+    suspend fun retryOutbox() {
+        val head = outbox.firstOrNull() ?: return
+        if (!sending) dispatchPending(head)
+    }
+
     fun react(msg: ChatMessage, emoji: String) {
         scope.launch {
             when (val r = withContext(Dispatchers.IO) { graph.api.chatReaction(token, msg.id, emoji) }) {
@@ -353,29 +421,32 @@ fun ChatScreen(graph: AppGraph, profile: VpnProfile?, onBack: () -> Unit) {
 
     // Пока чат открыт и приложение на экране, push-служба уведомлений не показывает
     // (экран и так живой). Уход в фон (Home) composition не убирает — следим за lifecycle.
+    var chatResumed by remember { mutableStateOf(true) }
     val chatLifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(chatLifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            ChatPresence.chatOpen = event == Lifecycle.Event.ON_RESUME
+            val resumed = event == Lifecycle.Event.ON_RESUME
+            ChatPresence.chatOpen = resumed
+            chatResumed = resumed
+            if (resumed) {
+                notifGranted = isChatNotificationsGranted(appContext)
+                notifAsked = uiPrefs.askedNotifications
+            }
         }
         chatLifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             chatLifecycleOwner.lifecycle.removeObserver(observer)
             ChatPresence.chatOpen = false
+            chatResumed = false
         }
     }
 
-    // Вход в чат снимает уведомление; разрешение на уведомления просим один раз при открытии.
+    // Вход в чат снимает уведомление. Системный запрос разрешения здесь не показываем:
+    // сначала объяснение карточкой ниже (один раз), при отказе — баннер со ссылкой в настройки.
     LaunchedEffect(Unit) {
         ChatNotifier.cancel(appContext)
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(
-                appContext,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
+        notifGranted = isChatNotificationsGranted(appContext)
+        notifAsked = uiPrefs.askedNotifications
     }
 
     // Кэш на диске — первое открытие мгновенное, сеть догоняет следом.
@@ -398,10 +469,14 @@ fun ChatScreen(graph: AppGraph, profile: VpnProfile?, onBack: () -> Unit) {
         }
         while (true) {
             delay(CHAT_POLL_MS)
+            if (!chatResumed) continue
             val afterId = messages.lastOrNull()?.id ?: 0L
             val updatedAfter = messages.maxOfOrNull { it.updatedAt } ?: ""
             when (val r = fetchPage(afterId = afterId, updatedAfter = updatedAfter)) {
-                is ChatPageResult.Success -> applyPage(r.page)
+                is ChatPageResult.Success -> {
+                    applyPage(r.page)
+                    retryOutbox()
+                }
                 ChatPageResult.Unauthorized -> {
                     onUnauthorized()
                     break
@@ -414,7 +489,7 @@ fun ChatScreen(graph: AppGraph, profile: VpnProfile?, onBack: () -> Unit) {
     // «Печатает…»: heartbeat, пока в поле ввода есть текст.
     LaunchedEffect(Unit) {
         while (true) {
-            if (input.text.isNotBlank()) {
+            if (chatResumed && input.text.isNotBlank()) {
                 withContext(Dispatchers.IO) { graph.api.chatTyping(token) }
             }
             delay(4_000)
@@ -469,36 +544,47 @@ fun ChatScreen(graph: AppGraph, profile: VpnProfile?, onBack: () -> Unit) {
     fun sendCurrent() {
         val text = input.text.trim()
         if (text.isEmpty() || sending) return
-        sending = true
         val editId = editingId
-        val replyId = replyTo?.id
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                if (editId != null) graph.api.chatEdit(token, editId, text)
-                else graph.api.chatSend(token, text, replyId)
-            }
-            sending = false
-            when (result) {
-                is ChatMessageResult.Success -> {
-                    messages = mergeChatMessages(messages, listOf(result.message))
-                    members = members // состав не менялся
-                    input = TextFieldValue("")
-                    replyTo = null
-                    editingId = null
-                    errorText = null
-                    typingNames = typingNames.filterNot { it == profile?.device?.name }
-                    nearBottom = true
-                    positioned = true
-                    if (displayItems.isNotEmpty()) {
-                        // Индекс считаем по обновлённому списку после рекомпозиции — отложенно.
-                        delay(30)
-                        val itemsNow = buildChatDisplayItems(messages)
-                        if (itemsNow.isNotEmpty()) listState.animateScrollToItem(itemsNow.lastIndex)
+        if (editId != null) {
+            sending = true
+            scope.launch {
+                val result = withContext(Dispatchers.IO) { graph.api.chatEdit(token, editId, text) }
+                sending = false
+                when (result) {
+                    is ChatMessageResult.Success -> {
+                        messages = mergeChatMessages(messages, listOf(result.message))
+                        input = TextFieldValue("")
+                        replyTo = null
+                        editingId = null
+                        errorText = null
                     }
+                    ChatMessageResult.Unauthorized -> onUnauthorized()
+                    is ChatMessageResult.Failure -> errorText = result.message
                 }
-                ChatMessageResult.Unauthorized -> onUnauthorized()
-                is ChatMessageResult.Failure -> errorText = result.message
             }
+            return
+        }
+        // Новое сообщение: optimistic pending-пузырь + очередь повторной отправки при офлайне.
+        val item = PendingChat(
+            id = System.currentTimeMillis() * 1000 + (System.nanoTime() and 0x3FFL),
+            text = text,
+            replyId = replyTo?.id,
+            replyAuthor = replyTo?.authorName,
+            replyText = replyTo?.let { replyPreviewText(it) },
+        )
+        outbox = outbox + item
+        input = TextFieldValue("")
+        replyTo = null
+        sending = true
+        scope.launch {
+            dispatchPending(item)
+            sending = false
+            typingNames = typingNames.filterNot { it == profile?.device?.name }
+            positioned = true
+            nearBottom = true
+            delay(60)
+            val total = buildChatDisplayItems(messages).size + outbox.size
+            if (total > 0) listState.animateScrollToItem(total - 1)
         }
     }
 
@@ -603,7 +689,7 @@ fun ChatScreen(graph: AppGraph, profile: VpnProfile?, onBack: () -> Unit) {
                     Text("Загружаем переписку…", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
                 }
 
-                messages.isEmpty() -> Column(
+                messages.isEmpty() && outbox.isEmpty() -> Column(
                     Modifier.fillMaxSize(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
@@ -624,6 +710,13 @@ fun ChatScreen(graph: AppGraph, profile: VpnProfile?, onBack: () -> Unit) {
                         "Напишите первое — его увидит вся семья",
                         style = MaterialTheme.typography.bodyMedium,
                         color = cs.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "Двойной тап по сообщению — ❤️\nДолгое нажатие — меню действий",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
                     )
                 }
 
@@ -694,6 +787,63 @@ fun ChatScreen(graph: AppGraph, profile: VpnProfile?, onBack: () -> Unit) {
                                 onJumpToReply = { replyId -> scrollToMessage(replyId) },
                             )
                         }
+                    }
+                    items(outbox, key = { "pending-${it.id}" }) { pending ->
+                        PendingBubble(
+                            item = pending,
+                            onRetry = {
+                                scope.launch {
+                                    sending = true
+                                    dispatchPending(pending)
+                                    sending = false
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+            if (!nearBottom && displayItems.isNotEmpty()) {
+                Button(
+                    onClick = {
+                        scope.launch {
+                            listState.animateScrollToItem(displayItems.lastIndex)
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 12.dp),
+                ) {
+                    Text("↓ Новые сообщения")
+                }
+            }
+        }
+
+        if (!notifGranted) {
+            Surface(color = cs.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (!notifAsked) {
+                            "Разрешите уведомления, чтобы новые сообщения приходили сразу."
+                        } else {
+                            "Уведомления выключены — сообщения будут видны только при открытом чате."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = {
+                        if (!notifAsked && Build.VERSION.SDK_INT >= 33) {
+                            notificationPermissionLauncher.launch(
+                                Manifest.permission.POST_NOTIFICATIONS
+                            )
+                        } else {
+                            openChatAppDetails()
+                        }
+                    }) {
+                        Text(if (!notifAsked) "Разрешить" else "Открыть настройки")
                     }
                 }
             }
@@ -893,6 +1043,13 @@ fun ChatScreen(graph: AppGraph, profile: VpnProfile?, onBack: () -> Unit) {
     }
 }
 
+private fun isChatNotificationsGranted(context: android.content.Context): Boolean =
+    Build.VERSION.SDK_INT < 33 ||
+        androidx.core.content.ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
 private fun chatSubtitle(members: List<ChatMember>, typingNames: List<String>, serverNowMs: Long): String {
     if (typingNames.isNotEmpty()) {
         val names = typingNames.take(2).joinToString(", ")
@@ -1034,6 +1191,49 @@ private fun ChatMembersDialog(
             TextButton(onClick = onDismiss) { Text("Закрыть") }
         },
     )
+}
+
+@Composable
+private fun PendingBubble(item: PendingChat, onRetry: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 2.dp, vertical = 1.dp),
+        horizontalArrangement = Arrangement.End,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = cs.primaryContainer.copy(alpha = 0.55f),
+            modifier = Modifier
+                .widthIn(max = 300.dp)
+                .clickable(onClick = onRetry),
+        ) {
+            Column(Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
+                if (item.replyText != null) {
+                    Text(
+                        "${item.replyAuthor ?: ""}: ${item.replyText}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+                Text(
+                    item.text,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 21.sp),
+                    color = cs.onSurface,
+                )
+                Text(
+                    "Не отправлено · нажмите, чтобы повторить",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.error,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1211,7 +1411,8 @@ private fun ChatMessageRow(
                                         else textColor.copy(alpha = 0.10f)
                                     )
                                     .clickable { onReact(reaction.emoji) }
-                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                                    .heightIn(min = 36.dp)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(reaction.emoji, fontSize = 14.sp)

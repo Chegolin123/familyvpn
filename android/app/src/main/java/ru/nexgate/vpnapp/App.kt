@@ -2,9 +2,11 @@ package ru.nexgate.vpnapp
 
 import android.app.Application
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.amnezia.awg.backend.Tunnel
 import org.amnezia.awg.crypto.KeyPair
@@ -13,7 +15,9 @@ import ru.nexgate.vpnapp.data.ChatNotifier
 import ru.nexgate.vpnapp.data.ChatPushService
 import ru.nexgate.vpnapp.data.EnrollResult
 import ru.nexgate.vpnapp.data.ProfileJson
+import ru.nexgate.vpnapp.data.ProfileRefreshWorker
 import ru.nexgate.vpnapp.data.ProfileResult
+import ru.nexgate.vpnapp.data.RotateTokenResult
 import ru.nexgate.vpnapp.data.Store
 import ru.nexgate.vpnapp.data.VpnProfile
 import ru.nexgate.vpnapp.vpn.VpnManager
@@ -86,14 +90,24 @@ class AppGraph(context: Context) {
             is ProfileResult.Updated -> {
                 val parsed = runCatching { ProfileJson.parse(result.profileJson) }.getOrNull()
                     ?: return@withContext RefreshOutcome.Error("Некорректный профиль с сервера")
+                // C2: новый профиль коммитим в стор ТОЛЬКО после успешного применения
+                // в живой туннель. Иначе рабочий конфиг на устройстве затёрт битым,
+                // а ошибка применения раньше глоталась runCatching'ом.
+                if (vpn.state.value == Tunnel.State.UP) {
+                    val priv = store.privateKey
+                    if (priv != null) {
+                        val applied = vpn.connect(parsed, priv)
+                        val failure = applied.exceptionOrNull()
+                        if (failure != null) {
+                            return@withContext RefreshOutcome.Error(
+                                "Новый профиль не применился: ${vpn.errorText(failure)}"
+                            )
+                        }
+                    }
+                }
                 store.profileJson = result.profileJson
                 store.etag = result.etag
                 _profile.value = parsed
-                // Если туннель уже поднят — перезапускаем его с новой ревизией профиля.
-                if (vpn.state.value == Tunnel.State.UP) {
-                    val priv = store.privateKey
-                    if (priv != null) runCatching { vpn.connect(parsed, priv) }
-                }
                 RefreshOutcome.Updated
             }
             is ProfileResult.Unauthorized -> {
@@ -104,8 +118,24 @@ class AppGraph(context: Context) {
         }
     }
 
+    /**
+     * Одноразовая ротация токена устройства (v1.2.7): если флаг ещё не стоит,
+     * меняем токен через rotate-token; старый действует ещё 24 ч (grace),
+     * поэтому гонка с refreshProfile/чатом не ломает сессии. Неудача —
+     * остаёмся на старом токене и повторим при следующем запуске.
+     */
+    suspend fun rotateTokenOnce() = withContext(Dispatchers.IO) {
+        if (store.tokenRotatedV127) return@withContext
+        val token = store.token?.takeIf { it.isNotBlank() } ?: return@withContext
+        when (val result = api.rotateToken(token)) {
+            is RotateTokenResult.Success -> store.saveRotatedToken(result.newToken)
+            RotateTokenResult.Unauthorized -> markRevoked("revoked")
+            is RotateTokenResult.Failure -> Unit
+        }
+    }
+
     suspend fun connectNow(): String? = withContext(Dispatchers.IO) {
-        val current = _profile.value ?: return@withContext "Профиль ещё не получен — нажмите «Обновить профиль»"
+        val current = _profile.value ?: return@withContext "Профиль ещё не получен — нажмите «Обновить настройки VPN» в настройках"
         val priv = store.privateKey ?: return@withContext "Нет ключа устройства — введите код приглашения заново"
         vpn.connect(current, priv).exceptionOrNull()?.let { vpn.errorText(it) }
     }
@@ -156,5 +186,10 @@ class App : Application() {
         graph = AppGraph(this)
         // Фоновая проверка непрочитанных сообщений семейного чата (WorkManager).
         ChatNotifier.enqueue(this)
+        // Фоновое обновление профиля VPN (rev/etag), чтобы поднятый туннель
+        // не жил навсегда на старой ревизии после серверных изменений.
+        ProfileRefreshWorker.enqueue(this)
+        // Одноразовая ротация токена — в фоне, старт приложения не блокируем.
+        CoroutineScope(Dispatchers.IO).launch { graph.rotateTokenOnce() }
     }
 }
