@@ -116,6 +116,21 @@ class VpnManager(context: Context) {
     init {
         runCatching { connectivityManager.registerDefaultNetworkCallback(networkCallback) }
             .onFailure { Log.e(LOG_TAG, "default network callback registration failed", it) }
+        // Watchdog: туннель может молча умереть без смены сети (Doze заморозил
+        // процесс/сокет, callback'и не пришли) — тогда сеть «жива», а трафика
+        // через туннель нет и handshake стареет. Периодически проверяем возраст
+        // handshake и при stale принудительно перезапускаем туннель.
+        runCatching {
+            restartExecutor.scheduleWithFixedDelay(
+                {
+                    runCatching { checkStaleTunnel() }
+                        .onFailure { Log.e(LOG_TAG, "watchdog check failed", it) }
+                },
+                WATCHDOG_PERIOD_MS,
+                WATCHDOG_PERIOD_MS,
+                TimeUnit.MILLISECONDS,
+            )
+        }.onFailure { Log.e(LOG_TAG, "watchdog scheduling failed", it) }
     }
 
     fun connect(profile: VpnProfile, privateKeyBase64: String): Result<Unit> =
@@ -176,12 +191,12 @@ class VpnManager(context: Context) {
         }
     }
 
-    private fun scheduleRestart(networkKey: Long) {
+    private fun scheduleRestart(networkKey: Long, force: Boolean = false) {
         synchronized(stateLock) {
             pendingRestart?.cancel(false)
             pendingRestart = runCatching {
                 restartExecutor.schedule(
-                    { restartOnNetworkChange(networkKey) },
+                    { restartOnNetworkChange(networkKey, force) },
                     NetworkRestartPolicy.DEBOUNCE_MS,
                     TimeUnit.MILLISECONDS,
                 )
@@ -190,7 +205,24 @@ class VpnManager(context: Context) {
         }
     }
 
-    private fun restartOnNetworkChange(networkKey: Long) {
+    /**
+     * Watchdog: если туннель поднят и желанен, но handshake старше порога,
+     * туннель молча мёртв (Doze заморозил процесс/сокет, callback не пришёл) —
+     * форсим перезапуск на текущей сети. Политика бюджетов при этом не ломается:
+     * force обходит только same-network/policy skip'и too-soon и restart-budget
+     * по-прежнему уважаются внутри restartOnNetworkChange.
+     */
+    private fun checkStaleTunnel() {
+        if (!desiredUp) return
+        if (_state.value != Tunnel.State.UP) return
+        val ageSec = lastHandshakeAgeSec() ?: return
+        if (ageSec <= STALE_HANDSHAKE_SEC) return
+        val key = connectivityManager.activeNetwork?.let(::networkKey) ?: return
+        Log.w(LOG_TAG, "watchdog: handshake stale ${ageSec}s — scheduling forced tunnel restart")
+        scheduleRestart(key, force = true)
+    }
+
+    private fun restartOnNetworkChange(networkKey: Long, force: Boolean = false) {
         synchronized(stateLock) {
             val profile = lastProfile
             val privateKey = lastPrivateKey
@@ -217,11 +249,17 @@ class VpnManager(context: Context) {
             when (decision) {
                 is NetworkRestartPolicy.Decision.Restart -> Unit
                 is NetworkRestartPolicy.Decision.Skip -> {
-                    // H2: handshake-fresh НЕ помечает сеть обслуженной — иначе
-                    // туннель, умерший на новом интерфейсе уже после свежего
-                    // handshake на старом, никогда не перезапустится на этой сети.
-                    Log.i(LOG_TAG, "tunnel restart skipped: ${decision.reason}")
-                    return
+                    // Watchdog (force): та же сеть уже «обслужена», но handshake
+                    // мёртв — это и есть случай молчаливой смерти туннеля.
+                    if (force && decision.reason == "same-network") {
+                        Log.w(LOG_TAG, "watchdog: forcing restart on same network (stale handshake)")
+                    } else {
+                        // H2: handshake-fresh НЕ помечает сеть обслуженной — иначе
+                        // туннель, умерший на новом интерфейсе уже после свежего
+                        // handshake на старом, никогда не перезапустится на этой сети.
+                        Log.i(LOG_TAG, "tunnel restart skipped: ${decision.reason}")
+                        return
+                    }
                 }
             }
 
@@ -335,6 +373,12 @@ class VpnManager(context: Context) {
     private companion object {
         const val TUNNEL_NAME = "familyvpn"
         const val LOG_TAG = "FamilyVPN"
+
+        /** Период watchdog-проверки свежести handshake. */
+        const val WATCHDOG_PERIOD_MS = 30_000L
+
+        /** Handshake старше этого при поднятом туннеле = туннель молча мёртв. */
+        const val STALE_HANDSHAKE_SEC = 180L
 
         /**
          * DeepSeek (com.deepseek.chat): chat.deepseek.com за AWS WAF отдаёт датацентровому

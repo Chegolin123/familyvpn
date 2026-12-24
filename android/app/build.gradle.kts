@@ -16,8 +16,8 @@ android {
         applicationId = "ru.nexgate.vpnapp"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10207
-        versionName = "1.2.7"
+        versionCode = 10208
+        versionName = "1.2.8"
 
         buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
         // Самообновление через GitHub Releases (как в alex-system-app / priemka-android)
