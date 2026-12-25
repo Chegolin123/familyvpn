@@ -9,10 +9,10 @@ import pytest
 from app import db, peers, security
 
 from conftest import (
+    ENROLL_PASSWORD,
     PUBKEY_1,
     PUBKEY_2,
     enroll_device,
-    insert_invite,
     make_pubkey,
 )
 
@@ -96,9 +96,8 @@ def test_clean_awg():
 
 
 def test_build_peers_payload_only_active(conn, app_cfg, client):
-    insert_invite(conn, "ABCD2345LONGCODE99", max_uses=3)
-    enroll_device(client, "ABCD2345LONGCODE99", PUBKEY_1, "Один")
-    enroll_device(client, "ABCD2345LONGCODE99", PUBKEY_2, "Два")
+    enroll_device(client, ENROLL_PASSWORD, PUBKEY_1, "Один")
+    enroll_device(client, ENROLL_PASSWORD, PUBKEY_2, "Два")
     with conn:
         conn.execute(
             "UPDATE devices SET revoked_at = ? WHERE ip = ?", (db.utcnow(), "10.10.9.2")

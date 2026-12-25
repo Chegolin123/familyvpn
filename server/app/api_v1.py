@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hmac
+import os
 import sys
 import threading
 import time
@@ -36,9 +38,22 @@ def _rate_limited(ip: str) -> bool:
 
 
 class EnrollIn(BaseModel):
-    code: str
+    # Пароль приложения: клиент шлёт поле password, поле code оставлено для
+    # совместимости (сервер принимает пароль в любом из них).
+    code: str | None = None
+    password: str | None = None
     name: str = "Устройство"
     pubkey: str
+
+
+def _enroll_password(request: Request) -> str:
+    """Ожидаемый пароль enroll: env FAMILYVPN_ENROLL_PASSWORD > конфиг > дефолт владельца."""
+    cfg = getattr(request.app.state, "config", None)
+    return (
+        os.environ.get("FAMILYVPN_ENROLL_PASSWORD")
+        or getattr(cfg, "enroll_password", "")
+        or "454545"
+    )
 
 
 def build_profile(conn, device) -> dict:
@@ -85,23 +100,20 @@ def enroll(payload: EnrollIn, request: Request, conn=Depends(get_conn)):
     if _rate_limited(client_ip):
         raise HTTPException(status_code=429, detail="too_many_requests")
 
-    code = security.normalize_code(payload.code)
-    if not code:
-        raise HTTPException(status_code=422, detail="invalid_code")
-    if len(code) < 16:
-        # Короткие legacy-коды (~8 символов) больше не принимаются: энтропии мало, перебор дешёв.
-        raise HTTPException(status_code=404, detail="invalid_code")
     name = (payload.name or "").strip()[:64] or "Устройство"
     try:
         pubkey = security.validate_pubkey(payload.pubkey)
     except ValueError:
         raise HTTPException(status_code=422, detail="bad_pubkey")
 
-    invite = conn.execute("SELECT * FROM invites WHERE code = ?", (code,)).fetchone()
-    if invite is None or invite["revoked_at"]:
+    # Вход по одному паролю приложения (FAMILYVPN_ENROLL_PASSWORD, дефолт «454545»).
+    # Принимаем пароль в поле password или в поле code; старые invite-коды не работают.
+    # Любой неверный вариант — одна и та же ошибка 403 без различимых подсказок.
+    expected = _enroll_password(request)
+    candidates = [v.strip() for v in (payload.password, payload.code) if v is not None]
+    expected_b = expected.encode("utf-8")
+    if not any(hmac.compare_digest(c.encode("utf-8"), expected_b) for c in candidates):
         raise HTTPException(status_code=403, detail="invalid_code")
-    if invite["used_count"] >= invite["max_uses"]:
-        raise HTTPException(status_code=410, detail="invite_exhausted")
 
     existing = conn.execute(
         "SELECT id, revoked_at FROM devices WHERE pubkey = ?", (pubkey,)
@@ -112,24 +124,9 @@ def enroll(payload: EnrollIn, request: Request, conn=Depends(get_conn)):
     token = security.generate_token()
     psk = security.generate_psk()
     now = db.utcnow()
-    # Атомарный захват инвайта: BEGIN IMMEDIATE сериализует писателей, условный
-    # UPDATE не даст двум enroll пройти по одному одноразовому коду.
+    # BEGIN IMMEDIATE сериализует писателей при аллокации IP и записи устройства.
     conn.execute("BEGIN IMMEDIATE")
     try:
-        cur = conn.execute(
-            "UPDATE invites SET used_count = used_count + 1 "
-            "WHERE id = ? AND revoked_at IS NULL AND used_count < max_uses",
-            (invite["id"],),
-        )
-        if cur.rowcount != 1:
-            conn.rollback()
-            fresh = conn.execute(
-                "SELECT * FROM invites WHERE id = ?", (invite["id"],)
-            ).fetchone()
-            if fresh is None or fresh["revoked_at"]:
-                raise HTTPException(status_code=403, detail="invalid_code")
-            raise HTTPException(status_code=410, detail="invite_exhausted")
-
         settings = db.get_settings(conn)
         try:
             ip = db.allocate_ip(
@@ -146,7 +143,7 @@ def enroll(payload: EnrollIn, request: Request, conn=Depends(get_conn)):
         cur = conn.execute(
             "INSERT INTO devices (name, invite_id, pubkey, psk, ip, token_hash, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (name, invite["id"], pubkey, psk, ip, security.hash_token(token), now),
+            (name, None, pubkey, psk, ip, security.hash_token(token), now),
         )
         db.add_event(conn, "enroll", f"{name} ({ip})")
         device_id = cur.lastrowid

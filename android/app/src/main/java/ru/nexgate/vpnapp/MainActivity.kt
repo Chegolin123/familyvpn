@@ -20,7 +20,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import ru.nexgate.vpnapp.data.ChatNotifier
 import ru.nexgate.vpnapp.data.ChatPushService
-import ru.nexgate.vpnapp.data.InviteLink
 import ru.nexgate.vpnapp.ui.FamilyVpnTheme
 import ru.nexgate.vpnapp.ui.MainContent
 import ru.nexgate.vpnapp.ui.OnboardingScreen
@@ -30,8 +29,6 @@ import ru.nexgate.vpnapp.ui.RevokedScreen
 private enum class RootScreen { Onboarding, Revoked, Main }
 
 class MainActivity : ComponentActivity() {
-
-    private var pendingCode by mutableStateOf<String?>(null)
 
     /** Тап по уведомлению о сообщении: MainContent переключится на экран чата. */
     private var openChatRequested by mutableStateOf(false)
@@ -69,11 +66,7 @@ class MainActivity : ComponentActivity() {
                     label = "root",
                 ) { current ->
                     when (current) {
-                        RootScreen.Onboarding -> OnboardingScreen(
-                            graph = graph,
-                            initialCode = pendingCode,
-                            onCodeConsumed = { pendingCode = null },
-                        )
+                        RootScreen.Onboarding -> OnboardingScreen(graph = graph)
                         RootScreen.Revoked -> RevokedScreen(graph = graph, reason = revokedReason)
                         RootScreen.Main -> MainContent(
                             graph = graph,
@@ -97,9 +90,7 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(ChatNotifier.EXTRA_OPEN_CHAT, false) == true) {
             openChatRequested = true
         }
-        val data = intent?.data ?: return
-        // Принимаем deep link vpnapp://enroll?code=… и ссылку https://…/invite/<токен>.
-        val token = InviteLink.extractToken(data.toString()) ?: return
-        pendingCode = token
+        // Deep link'и enroll (vpnapp://enroll и https://…/invite/…) больше не обрабатываются:
+        // вход — по паролю на экране онбординга, такие интенты тихо игнорируем.
     }
 }

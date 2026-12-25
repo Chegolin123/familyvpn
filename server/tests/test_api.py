@@ -3,6 +3,7 @@ from __future__ import annotations
 from app import api_v1
 
 from conftest import (
+    ENROLL_PASSWORD,
     PUBKEY_1,
     PUBKEY_2,
     PUBKEY_3,
@@ -20,9 +21,7 @@ def test_health(client):
 
 
 def test_enroll_profile_and_etag(client, conn, app_cfg):
-    insert_invite(conn, "ABCD2345LONGCODE99")
-
-    r = enroll_device(client, "abcd-2345-longcode99", PUBKEY_1, "Телефон мамы")
+    r = enroll_device(client, ENROLL_PASSWORD, PUBKEY_1, "Телефон мамы")
     assert r.status_code == 200, r.text
     body = r.json()
     token = body["token"]
@@ -74,90 +73,101 @@ def test_enroll_profile_and_etag(client, conn, app_cfg):
 
 
 def test_profile_auth_errors(client, conn):
-    insert_invite(conn, "ABCD2345LONGCODE99")
-    token = enroll_device(client, "ABCD2345LONGCODE99", PUBKEY_1).json()["token"]
+    token = enroll_device(client, ENROLL_PASSWORD, PUBKEY_1).json()["token"]
 
     assert client.get("/api/v1/profile").status_code == 401
     assert client.get("/api/v1/profile", headers=auth("wrong-token")).status_code == 401
     assert client.get("/api/v1/profile", headers=auth(token)).status_code == 200
 
 
-def test_invite_single_use_and_errors(client, conn):
-    invite_id = insert_invite(conn, "SINGLE22LONGCODE99")
-    r = enroll_device(client, "SINGLE22LONGCODE99", PUBKEY_1)
-    assert r.status_code == 200
-    r2 = enroll_device(client, "SINGLE22LONGCODE99", PUBKEY_2)
-    assert r2.status_code == 410
-    assert r2.json()["detail"] == "invite_exhausted"
-    row = conn.execute("SELECT used_count FROM invites WHERE id = ?", (invite_id,)).fetchone()
-    assert row["used_count"] == 1
+def test_enroll_password_reusable_and_wrong_rejected(client, conn):
+    # Один пароль приложения не одноразовый: им регистрируется несколько устройств.
+    assert enroll_device(client, ENROLL_PASSWORD, PUBKEY_1).status_code == 200
+    assert enroll_device(client, ENROLL_PASSWORD, PUBKEY_2).status_code == 200
+    r = enroll_device(client, "000000", PUBKEY_3)
+    assert r.status_code == 403
+    assert r.json()["detail"] == "invalid_code"
 
 
-def test_invite_revoked_and_unknown(client, conn):
-    insert_invite(conn, "REVOKED1LONGCODE99", revoked=True)
-    assert enroll_device(client, "REVOKED1LONGCODE99", PUBKEY_1).status_code == 403
-    assert enroll_device(client, "UNKNOWN1LONGCODE99", PUBKEY_1).status_code == 403
-    assert enroll_device(client, "   ", PUBKEY_1).status_code == 422
+def test_wrong_password_and_old_invite_rejected(client, conn):
+    insert_invite(conn, "ABCD2345LONGCODE99")
+    # Старый invite-код больше не даёт вход — та же ошибка 403, что у неверного пароля.
+    assert enroll_device(client, "ABCD2345LONGCODE99", PUBKEY_1).status_code == 403
+    assert enroll_device(client, "неверныйпароль", PUBKEY_1).status_code == 403
+    assert enroll_device(client, "   ", PUBKEY_1).status_code == 403
 
 
-def test_invite_multi_use(client, conn):
-    insert_invite(conn, "FAMILY22LONGCODE99", max_uses=3)
-    assert enroll_device(client, "FAMILY22LONGCODE99", PUBKEY_1, "Телефон 1").status_code == 200
-    assert enroll_device(client, "FAMILY22LONGCODE99", PUBKEY_2, "Телефон 2").status_code == 200
-    assert enroll_device(client, "FAMILY22LONGCODE99", PUBKEY_3, "Телефон 3").status_code == 200
-    assert enroll_device(client, "FAMILY22LONGCODE99", "not-used-key", "Телефон 4").status_code == 422
+def test_enroll_password_multiple_devices(client, conn):
+    assert enroll_device(client, ENROLL_PASSWORD, PUBKEY_1, "Телефон 1").status_code == 200
+    assert enroll_device(client, ENROLL_PASSWORD, PUBKEY_2, "Телефон 2").status_code == 200
+    assert enroll_device(client, ENROLL_PASSWORD, PUBKEY_3, "Телефон 3").status_code == 200
+    assert enroll_device(client, ENROLL_PASSWORD, "not-used-key", "Телефон 4").status_code == 422
+
+
+def test_enroll_password_field_accepted(client, conn):
+    # Клиент шлёт пароль в поле password; сервер также принимает его в code (см. enroll_device).
+    r = client.post(
+        "/api/v1/enroll",
+        json={"password": ENROLL_PASSWORD, "name": "Телефон", "pubkey": PUBKEY_1},
+    )
+    assert r.status_code == 200, r.text
+    r2 = client.post(
+        "/api/v1/enroll",
+        json={"password": "000000", "name": "Телефон 2", "pubkey": PUBKEY_2},
+    )
+    assert r2.status_code == 403
+    assert r2.json()["detail"] == "invalid_code"
+
+
+def test_enroll_password_from_env(client, conn, monkeypatch):
+    monkeypatch.setenv("FAMILYVPN_ENROLL_PASSWORD", "777777")
+    assert enroll_device(client, "777777", PUBKEY_1).status_code == 200
+    assert enroll_device(client, ENROLL_PASSWORD, PUBKEY_2).status_code == 403
 
 
 def test_bad_pubkey(client, conn):
-    insert_invite(conn, "ABCD2345LONGCODE99")
-    r = enroll_device(client, "ABCD2345LONGCODE99", "not-base64!!!")
+    r = enroll_device(client, ENROLL_PASSWORD, "not-base64!!!")
     assert r.status_code == 422
     assert r.json()["detail"] == "bad_pubkey"
     # base64, но не 32 байта
-    r = enroll_device(client, "ABCD2345LONGCODE99", "AAAA")
+    r = enroll_device(client, ENROLL_PASSWORD, "AAAA")
     assert r.status_code == 422
 
 
 def test_pubkey_in_use(client, conn):
-    insert_invite(conn, "FIRST111LONGCODE99")
-    insert_invite(conn, "SECOND22LONGCODE99")
-    assert enroll_device(client, "FIRST111LONGCODE99", PUBKEY_1).status_code == 200
-    r = enroll_device(client, "SECOND22LONGCODE99", PUBKEY_1)
+    assert enroll_device(client, ENROLL_PASSWORD, PUBKEY_1).status_code == 200
+    r = enroll_device(client, ENROLL_PASSWORD, PUBKEY_1)
     assert r.status_code == 409
     assert r.json()["detail"] == "pubkey_in_use"
 
 
 def test_ip_allocation_and_re_enroll_revoked_pubkey(client, conn):
-    insert_invite(conn, "FIRST111LONGCODE99", max_uses=5)
-    r1 = enroll_device(client, "FIRST111LONGCODE99", PUBKEY_1, "A")
-    r2 = enroll_device(client, "FIRST111LONGCODE99", PUBKEY_2, "B")
+    r1 = enroll_device(client, ENROLL_PASSWORD, PUBKEY_1, "A")
+    r2 = enroll_device(client, ENROLL_PASSWORD, PUBKEY_2, "B")
     assert r1.json()["profile"]["device"]["address"] == "10.10.9.2/32"
     assert r2.json()["profile"]["device"]["address"] == "10.10.9.3/32"
 
-    # отзываем первое устройство и заново регистрируем тот же pubkey с новым приглашением
+    # отзываем первое устройство и заново регистрируем тот же pubkey по паролю
     with conn:
         conn.execute("UPDATE devices SET revoked_at = ? WHERE id = 1", ("2026-01-01T00:00:00+00:00",))
-    insert_invite(conn, "THIRD333LONGCODE99")
-    r3 = enroll_device(client, "THIRD333LONGCODE99", PUBKEY_1, "A2")
+    r3 = enroll_device(client, ENROLL_PASSWORD, PUBKEY_1, "A2")
     assert r3.status_code == 200
     # старый IP ещё занят строкой? после удаления отозванной строки — освободился
     assert r3.json()["profile"]["device"]["address"] == "10.10.9.2/32"
 
 
 def test_rate_limit(client, conn):
-    insert_invite(conn, "ABCD2345LONGCODE99")
     api_v1._attempts.clear()
     for _ in range(api_v1._RATE_LIMIT):
-        r = enroll_device(client, "WRONGLONGCODE999", PUBKEY_1)
+        r = enroll_device(client, "000000", PUBKEY_1)
         assert r.status_code == 403
-    r = enroll_device(client, "ABCD2345LONGCODE99", PUBKEY_1)
+    r = enroll_device(client, ENROLL_PASSWORD, PUBKEY_1)
     assert r.status_code == 429
     api_v1._attempts.clear()
 
 
 def test_revoked_device_profile_401_and_peers_removed(client, conn, app_cfg):
-    insert_invite(conn, "ABCD2345LONGCODE99")
-    token = enroll_device(client, "ABCD2345LONGCODE99", PUBKEY_1).json()["token"]
+    token = enroll_device(client, ENROLL_PASSWORD, PUBKEY_1).json()["token"]
 
     with conn:
         conn.execute("UPDATE devices SET revoked_at = ? WHERE id = 1", ("2026-01-01T00:00:00+00:00",))
@@ -172,8 +182,7 @@ def test_revoked_device_profile_401_and_peers_removed(client, conn, app_cfg):
 
 
 def test_rotate_token_grace(client, conn):
-    insert_invite(conn, "ABCD2345LONGCODE99")
-    token = enroll_device(client, "ABCD2345LONGCODE99", PUBKEY_1).json()["token"]
+    token = enroll_device(client, ENROLL_PASSWORD, PUBKEY_1).json()["token"]
 
     r = client.post("/api/v1/auth/rotate-token", headers=auth(token))
     assert r.status_code == 200
@@ -194,29 +203,24 @@ def test_rotate_token_grace(client, conn):
     assert client.post("/api/v1/auth/rotate-token").status_code == 401
 
 
-def test_short_invite_code_rejected(client, conn):
+def test_old_invite_code_and_invite_page_rejected(client, conn):
     insert_invite(conn, "SHORT12345")
-    assert enroll_device(client, "SHORT12345", PUBKEY_1).status_code == 404
+    assert enroll_device(client, "SHORT12345", PUBKEY_1).status_code == 403
+    # Страница приглашения убрана: 404 для любого кода, включая сам пароль.
     assert client.get("/invite/SHORT12345").status_code == 404
+    assert client.get("/invite/454545").status_code == 404
+    assert client.get("/invite/anything-at-all").status_code == 404
 
 
-def test_invite_conditional_update_captures_once(conn):
+def test_enroll_does_not_consume_invite(client, conn):
     invite_id = insert_invite(conn, "RACECODELONG123456", max_uses=1)
-    sql = (
-        "UPDATE invites SET used_count = used_count + 1 "
-        "WHERE id = ? AND revoked_at IS NULL AND used_count < max_uses"
-    )
-    with conn:
-        first = conn.execute(sql, (invite_id,))
-        assert first.rowcount == 1
-    with conn:
-        second = conn.execute(sql, (invite_id,))
-        assert second.rowcount == 0
+    assert enroll_device(client, ENROLL_PASSWORD, PUBKEY_1).status_code == 200
+    row = conn.execute("SELECT used_count FROM invites WHERE id = ?", (invite_id,)).fetchone()
+    assert row["used_count"] == 0
 
 
 def test_profile_304_touches_last_seen(client, conn):
-    insert_invite(conn, "ABCD2345LONGCODE99")
-    token = enroll_device(client, "ABCD2345LONGCODE99", PUBKEY_1).json()["token"]
+    token = enroll_device(client, ENROLL_PASSWORD, PUBKEY_1).json()["token"]
     r1 = client.get("/api/v1/profile", headers=auth(token))
     assert r1.status_code == 200
     etag = r1.headers["etag"]

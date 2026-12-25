@@ -3,15 +3,13 @@ from __future__ import annotations
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
-from conftest import PUBKEY_1, PUBKEY_2, admin_login, auth, enroll_device, insert_invite
+from conftest import ENROLL_PASSWORD, PUBKEY_1, PUBKEY_2, admin_login, auth, enroll_device
 
 
 @pytest.fixture()
 def two_devices(client, conn):
-    insert_invite(conn, "FAMCODE1LONGCODE99")
-    insert_invite(conn, "FAMCODE2LONGCODE99")
-    token_a = enroll_device(client, "FAMCODE1LONGCODE99", PUBKEY_1, "Телефон мамы").json()["token"]
-    token_b = enroll_device(client, "FAMCODE2LONGCODE99", PUBKEY_2, "Galaxy A55").json()["token"]
+    token_a = enroll_device(client, ENROLL_PASSWORD, PUBKEY_1, "Телефон мамы").json()["token"]
+    token_b = enroll_device(client, ENROLL_PASSWORD, PUBKEY_2, "Galaxy A55").json()["token"]
     return token_a, token_b
 
 

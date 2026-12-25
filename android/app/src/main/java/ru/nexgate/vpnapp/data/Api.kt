@@ -45,7 +45,7 @@ sealed interface ChatOkResult {
     data class Failure(val message: String) : ChatOkResult
 }
 
-/** Клиент control-plane API продукта (Enroll по коду + выдача/обновление профиля). */
+/** Клиент control-plane API продукта (Enroll по паролю + выдача/обновление профиля). */
 class Api(baseUrl: String) {
 
     private val root = baseUrl.trimEnd('/')
@@ -55,10 +55,10 @@ class Api(baseUrl: String) {
         .build()
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
-    fun enroll(code: String, name: String, pubkey: String): EnrollResult {
+    fun enroll(password: String, name: String, pubkey: String): EnrollResult {
         return try {
             val body = JSONObject()
-                .put("code", code)
+                .put("password", password)
                 .put("name", name)
                 .put("pubkey", pubkey)
                 .toString()

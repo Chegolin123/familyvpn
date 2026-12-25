@@ -77,7 +77,12 @@ def insert_invite(
     return int(cur.lastrowid)
 
 
-def enroll_device(client: TestClient, code: str, pubkey: str, name: str = "Телефон"):
+# Пароль приложения для enroll (дефолт сервера). Поле code в запросе несёт именно его —
+# сервер принимает пароль в code и в password одинаково.
+ENROLL_PASSWORD = "454545"
+
+
+def enroll_device(client: TestClient, code: str = ENROLL_PASSWORD, pubkey: str = PUBKEY_1, name: str = "Телефон"):
     return client.post("/api/v1/enroll", json={"code": code, "name": name, "pubkey": pubkey})
 
 

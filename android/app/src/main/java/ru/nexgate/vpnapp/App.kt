@@ -58,15 +58,15 @@ class AppGraph(context: Context) {
     private fun loadProfile(): VpnProfile? =
         store.profileJson?.let { runCatching { ProfileJson.parse(it) }.getOrNull() }
 
-    suspend fun enroll(rawCode: String, rawName: String): EnrollOutcome = withContext(Dispatchers.IO) {
-        val code = rawCode.trim()
+    suspend fun enroll(rawPassword: String, rawName: String): EnrollOutcome = withContext(Dispatchers.IO) {
+        val password = rawPassword.trim()
         val name = rawName.trim().ifBlank { "Устройство" }
         val keyPair = runCatching { KeyPair() }.getOrNull()
             ?: return@withContext EnrollOutcome.Failure("Не удалось сгенерировать ключи на устройстве")
         val pubkey = keyPair.publicKey.toBase64()
         val privateKey = keyPair.privateKey.toBase64()
 
-        when (val result = api.enroll(code, name, pubkey)) {
+        when (val result = api.enroll(password, name, pubkey)) {
             is EnrollResult.Success -> {
                 val parsed = runCatching { ProfileJson.parse(result.profileJson) }.getOrNull()
                     ?: return@withContext EnrollOutcome.Failure("Сервер вернул некорректный профиль")
@@ -136,7 +136,7 @@ class AppGraph(context: Context) {
 
     suspend fun connectNow(): String? = withContext(Dispatchers.IO) {
         val current = _profile.value ?: return@withContext "Профиль ещё не получен — нажмите «Обновить настройки VPN» в настройках"
-        val priv = store.privateKey ?: return@withContext "Нет ключа устройства — введите код приглашения заново"
+        val priv = store.privateKey ?: return@withContext "Нет ключа устройства — введите пароль заново"
         vpn.connect(current, priv).exceptionOrNull()?.let { vpn.errorText(it) }
     }
 
@@ -166,8 +166,7 @@ class AppGraph(context: Context) {
     }
 
     private fun enrollError(detail: String): String = when (detail) {
-        "invalid_code" -> "Ссылка-приглашение не подходит или уже отозвана"
-        "invite_exhausted" -> "Эта ссылка уже использована — попросите у владельца новую"
+        "invalid_code" -> "Пароль не подходит. Проверьте пароль и попробуйте ещё раз"
         "pubkey_in_use" -> "Устройство с таким ключом уже подключено"
         "too_many_requests" -> "Слишком много попыток. Попробуйте через несколько минут"
         "bad_pubkey" -> "Внутренняя ошибка ключа. Попробуйте ещё раз"

@@ -10,10 +10,10 @@ from app.config import Config
 from app.main import create_app
 
 from conftest import (
+    ENROLL_PASSWORD,
     PUBKEY_1,
     admin_login,
     enroll_device,
-    insert_invite,
 )
 from test_admin import network_form
 
@@ -64,8 +64,7 @@ def test_clean_awg_rejects_control_chars():
 
 
 def test_network_rejects_subnet_change_with_devices(client, app_cfg, conn):
-    insert_invite(conn, "ABCD2345LONGCODE99")
-    enroll_device(client, "ABCD2345LONGCODE99", PUBKEY_1)
+    enroll_device(client, ENROLL_PASSWORD, PUBKEY_1)
     csrf = admin_login(client, app_cfg.admin_password)
     r = client.post(
         "/admin/network",

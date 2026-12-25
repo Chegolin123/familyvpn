@@ -32,6 +32,9 @@ class Config:
     session_max_age: int = 8 * 3600
     # Кнопка «Скачать приложение» на странице приглашения.
     apk_url: str = DEFAULT_APK_URL
+    # Пароль приложения для enroll (первичная регистрация устройства).
+    # Дефолт задан владельцем явно; в проде переопределяется env FAMILYVPN_ENROLL_PASSWORD.
+    enroll_password: str = "454545"
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -52,4 +55,5 @@ class Config:
             not in ("0", "false", "no", "off"),
             session_max_age=int(os.environ.get("FAMILYVPN_SESSION_MAX_AGE", str(8 * 3600))),
             apk_url=os.environ.get("FAMILYVPN_APK_URL", DEFAULT_APK_URL),
+            enroll_password=os.environ.get("FAMILYVPN_ENROLL_PASSWORD") or "454545",
         )

@@ -6,13 +6,13 @@ import secrets
 from app import db, security
 
 from conftest import (
+    ENROLL_PASSWORD,
     PUBKEY_1,
     PUBKEY_2,
     SERVER_PUBKEY,
     admin_login,
     auth,
     enroll_device,
-    insert_invite,
     read_peers,
 )
 
@@ -100,22 +100,14 @@ def test_admin_create_invite_and_enroll_flow(client, app_cfg, conn):
     assert set(code) <= set(security.INVITE_ALPHABET)
 
     invite_url = f"{app_cfg.public_url}/invite/{code}"
-    page = client.get(f"/invite/{code}")
-    assert page.status_code == 200
-    assert "Вас пригласили в Family VPN" in page.text
-    assert f"vpnapp://enroll?code={code}" in page.text
-    assert invite_url in page.text
-    assert app_cfg.apk_url in page.text
-    assert "Открыть в приложении" in page.text
-    assert "Скачать Family VPN (APK)" in page.text
-    assert "Мама — телефон" in page.text
-
-    r = enroll_device(client, code, PUBKEY_1)
-    assert r.status_code == 200
-
-    assert enroll_device(client, code, PUBKEY_2).status_code == 410
+    # Генерация инвайтов в админке осталась, но страница приглашения убрана (404 для любого кода),
+    # а сам invite-код вход больше не даёт — только пароль приложения.
     assert client.get(f"/invite/{code}").status_code == 404
     assert client.get("/invite/NOSUCHCD").status_code == 404
+    assert enroll_device(client, code, PUBKEY_1).status_code == 403
+
+    r = enroll_device(client, ENROLL_PASSWORD, PUBKEY_1)
+    assert r.status_code == 200
 
     dash = client.get("/admin")
     assert invite_url in dash.text
@@ -139,8 +131,7 @@ def test_admin_invite_revoke(client, app_cfg, conn):
 
 
 def test_admin_device_lifecycle(client, app_cfg, conn):
-    insert_invite(conn, "ABCD2345LONGCODE99")
-    token = enroll_device(client, "ABCD2345LONGCODE99", PUBKEY_1, "Телефон").json()["token"]
+    token = enroll_device(client, ENROLL_PASSWORD, PUBKEY_1, "Телефон").json()["token"]
     p1 = client.get("/api/v1/profile", headers=auth(token)).json()
     csrf = admin_login(client, app_cfg.admin_password)
 
@@ -188,8 +179,7 @@ def test_admin_csrf_required(client, app_cfg):
 
 
 def test_admin_network_save_and_profile_update(client, app_cfg, conn):
-    insert_invite(conn, "ABCD2345LONGCODE99")
-    token = enroll_device(client, "ABCD2345LONGCODE99", PUBKEY_1).json()["token"]
+    token = enroll_device(client, ENROLL_PASSWORD, PUBKEY_1).json()["token"]
     csrf = admin_login(client, app_cfg.admin_password)
 
     page = client.get("/admin/network")
