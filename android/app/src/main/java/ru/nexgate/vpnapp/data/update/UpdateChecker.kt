@@ -15,6 +15,7 @@ sealed interface UpdateCheckResult {
         val versionName: String,
         val apkUrl: String,
         val notes: String,
+        val apkSize: Long = -1,
     ) : UpdateCheckResult
 
     data class Error(val message: String) : UpdateCheckResult
@@ -47,8 +48,9 @@ class UpdateChecker {
             }
             val apkUrl = asset?.optString("browser_download_url")
                 ?: return@withContext UpdateCheckResult.Error("APK не найден в релизе $tag")
+            val apkSize = asset.optLong("size", -1)
             if (isNewer(tag, BuildConfig.VERSION_NAME)) {
-                UpdateCheckResult.Available(tag, apkUrl, notes)
+                UpdateCheckResult.Available(tag, apkUrl, notes, apkSize)
             } else {
                 UpdateCheckResult.UpToDate
             }
@@ -75,26 +77,41 @@ class UpdateChecker {
         return List(3) { i -> parts.getOrNull(i)?.takeWhile { ch -> ch.isDigit() }?.toIntOrNull() ?: 0 }
     }
 
-    /** Скачивание APK в кэш приложения. */
-    suspend fun downloadApk(apkUrl: String, target: File): Boolean =
+    /**
+     * Скачивание APK в кэш приложения.
+     *
+     * Пишем во временный файл, сверяемся с ожидаемым размером ассета и только
+     * после полной записи атомарно заменяем целевой файл: оборванная посреди
+     * туннеля закачка раньше уходила в установщик как «успешная», и установщик
+     * отказывался обрабатывать битый пакет.
+     */
+    suspend fun downloadApk(apkUrl: String, target: File, expectedSize: Long = -1): Boolean =
         withContext(Dispatchers.IO) {
+            val tmp = File(target.parentFile, target.name + ".tmp")
+            runCatching { tmp.delete() }
+            var conn: HttpURLConnection? = null
             try {
-                var conn: HttpURLConnection? = null
-                try {
-                    conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 15_000
-                        readTimeout = 120_000
-                        instanceFollowRedirects = true
-                    }
-                    conn.inputStream.use { input ->
-                        target.outputStream().use { output -> input.copyTo(output) }
-                    }
-                    target.length() > 0
-                } finally {
-                    conn?.disconnect()
+                conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15_000
+                    readTimeout = 120_000
+                    instanceFollowRedirects = true
                 }
+                if (conn.responseCode !in 200..299) return@withContext false
+                val written = conn.inputStream.use { input ->
+                    tmp.outputStream().use { output -> input.copyTo(output) }
+                }
+                if (written <= 0L) return@withContext false
+                if (expectedSize > 0 && written != expectedSize) return@withContext false
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+                target.length() > 0
             } catch (e: Exception) {
                 false
+            } finally {
+                conn?.disconnect()
+                tmp.delete()
             }
         }
 }

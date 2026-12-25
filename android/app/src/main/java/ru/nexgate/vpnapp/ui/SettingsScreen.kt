@@ -122,7 +122,7 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
             updateFailed = false
             updateStatus = "Скачиваем версию ${result.versionName}…"
             val target = File(installer.updatesDir(), UpdateConfig.APK_ASSET_NAME)
-            val ok = checker.downloadApk(result.apkUrl, target)
+            val ok = checker.downloadApk(result.apkUrl, target, result.apkSize)
             if (ok) {
                 updateStatus = "Открываем установщик…"
                 runCatching { installer.install(target) }
