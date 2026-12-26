@@ -27,6 +27,11 @@ PEERS_JSON = ROOT / "shared" / "peers.json"
 SERVER_KEY = AWG_DIR / "server.key"
 CONTAINER = "familyvpn-awg"
 IFACE = "awg0"
+# Второй живой интерфейс клиентов — amnezia-awg4 (27378): профиль после миграции
+# указывает на него, поэтому sync обязан зеркалить туда тех же пиров.
+AWG4_CONTAINER = "amnezia-awg4"
+AWG4_CONF = "/opt/amnezia/awg/awg0.conf"
+MARKER_PREFIX = "# familyvpn:"
 
 AWG_NUMERIC = ("Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4")
 AWG_STRING = (
@@ -227,6 +232,185 @@ def container_running() -> bool:
     return result.returncode == 0 and result.stdout.strip() == "true"
 
 
+def _parse_peer_blocks(lines):
+    """Разбить конфиг awg4 на голову ([Interface] и прочее) и блоки [Peer].
+
+    Блок, перед которым стоит комментарий-маркер `# familyvpn:<id>`, считается
+    нашим (им управляет этот скрипт); блоки без маркера — чужие, их не трогаем.
+    Возвращает (head_lines, blocks) где block = {marker, pubkey, lines}.
+    """
+    head: list[str] = []
+    blocks: list[dict] = []
+    cur = None
+    pending_marker = None
+    pending_raw = None
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith(MARKER_PREFIX):
+            if cur is not None:
+                blocks.append(cur)
+                cur = None
+            pending_marker = stripped[len(MARKER_PREFIX):].strip()
+            pending_raw = line
+            continue
+        if stripped == "[Peer]":
+            if cur is not None:
+                blocks.append(cur)
+            cur = {"marker": pending_marker, "pubkey": None, "lines": []}
+            pending_marker = None
+            pending_raw = None
+            cur["lines"].append(line)
+            continue
+        if pending_raw is not None:
+            head.append(pending_raw)
+            pending_marker = None
+            pending_raw = None
+        if cur is None:
+            head.append(line)
+        else:
+            cur["lines"].append(line)
+            if stripped.startswith("PublicKey") and "=" in stripped:
+                cur["pubkey"] = stripped.split("=", 1)[1].strip()
+    if pending_raw is not None:
+        head.append(pending_raw)
+    if cur is not None:
+        blocks.append(cur)
+    return head, blocks
+
+
+def _desired_block(peer, keepalive):
+    pid = peer.get("id")
+    lines: list[str] = []
+    marker = None
+    if pid is not None:
+        marker = str(pid)
+        lines.append(f"{MARKER_PREFIX}{pid}")
+    lines += [
+        "[Peer]",
+        f"PublicKey = {peer['pubkey']}",
+        f"PresharedKey = {peer['psk']}",
+        f"AllowedIPs = {peer['allowed_ip']}",
+        "",
+        f"PersistentKeepalive = {keepalive}",
+    ]
+    return marker, lines
+
+
+def _block_differs(block, marker, want_lines) -> bool:
+    if block["marker"] != marker:
+        return True
+    cur = {}
+    for line in block["lines"]:
+        s = line.strip()
+        if "=" in s and not s.startswith("["):
+            k, v = s.split("=", 1)
+            cur[k.strip()] = v.strip()
+    for line in want_lines:
+        s = line.strip()
+        if "=" in s and not s.startswith("[") and not s.startswith("#"):
+            k, v = s.split("=", 1)
+            if cur.get(k.strip()) != v.strip():
+                return True
+    return False
+
+
+def sync_awg4(peers, keepalive) -> None:
+    """Отразить пиров из peers.json в живой awg4 (27378).
+
+    Добавляет отсутствующих, обновляет изменившиеся, удаляет только блоки
+    с нашим маркером, которых нет в peers.json (отозванные). Чужие пиры
+    awg4 не трогает. Ошибки логируются в stderr, но не ломают основной sync.
+    """
+    try:
+        _sync_awg4(peers, keepalive)
+    except Exception as exc:  # noqa: BLE001 — best effort поверх основного sync
+        print(f"awg4 sync failed: {exc}", file=sys.stderr)
+
+
+def _sync_awg4(peers, keepalive) -> None:
+    local = Path("/tmp/awg4-awg0.conf.cur")
+    r = subprocess.run(
+        ["docker", "cp", f"{AWG4_CONTAINER}:{AWG4_CONF}", str(local)],
+        capture_output=True, text=True,
+    )
+    if r.returncode != 0:
+        print(f"awg4 sync skipped: {(r.stderr or '').strip()[:200]}", file=sys.stderr)
+        return
+    head, blocks = _parse_peer_blocks(local.read_text(encoding="utf-8").splitlines())
+    desired_ids = {str(p["id"]) for p in peers if p.get("id") is not None}
+    by_pubkey = {}
+    for b in blocks:
+        if b["pubkey"]:
+            by_pubkey.setdefault(b["pubkey"], b)
+    peer_by_pubkey = {p["pubkey"]: p for p in peers}
+
+    changed = False
+    out_lines = list(head)
+    seen: set[str] = set()
+    for b in blocks:
+        pub = b["pubkey"]
+        if pub and pub in peer_by_pubkey:
+            seen.add(pub)
+            marker, want_lines = _desired_block(peer_by_pubkey[pub], keepalive)
+            if _block_differs(b, marker, want_lines):
+                b["lines"] = want_lines
+                b["marker"] = marker
+                changed = True
+            if b["marker"] is not None:
+                out_lines.append(f"{MARKER_PREFIX}{b['marker']}")
+            out_lines += b["lines"]
+        elif b["marker"] is not None and b["marker"] not in desired_ids:
+            changed = True
+            print(f"awg4 sync: remove revoked peer id={b['marker']}")
+            continue
+        else:
+            out_lines += b["lines"]
+    for p in peers:
+        if p["pubkey"] not in seen:
+            marker, want_lines = _desired_block(p, keepalive)
+            out_lines += want_lines
+            changed = True
+            print(f"awg4 sync: add peer id={p.get('id')}")
+
+    if not changed:
+        print("awg4 sync: no changes")
+        return
+
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    bak = f"{AWG4_CONF}.bak-{ts}"
+    subprocess.run(
+        ["docker", "exec", AWG4_CONTAINER, "cp", AWG4_CONF, bak],
+        capture_output=True, text=True,
+    )
+    local.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+    r = subprocess.run(
+        ["docker", "cp", str(local), f"{AWG4_CONTAINER}:{AWG4_CONF}"],
+        capture_output=True, text=True,
+    )
+    if r.returncode != 0:
+        raise RuntimeError(f"docker cp awg4 conf failed: {(r.stderr or '').strip()[:200]}")
+    filt = (
+        f'grep -v "^Address\\|^PostUp\\|^PostDown\\|^MTU\\|^DNS" {AWG4_CONF} '
+        "> /tmp/awg0-sync.conf && awg syncconf awg0 /tmp/awg0-sync.conf"
+    )
+    r = subprocess.run(
+        ["docker", "exec", AWG4_CONTAINER, "sh", "-c", filt],
+        capture_output=True, text=True,
+    )
+    if r.returncode != 0:
+        err = (r.stderr or r.stdout).strip()[:300]
+        subprocess.run(
+            ["docker", "exec", AWG4_CONTAINER, "cp", bak, AWG4_CONF],
+            capture_output=True, text=True,
+        )
+        subprocess.run(
+            ["docker", "exec", AWG4_CONTAINER, "sh", "-c", filt],
+            capture_output=True, text=True,
+        )
+        raise RuntimeError(f"awg4 syncconf failed, rolled back: {err}")
+    print(f"awg4 sync OK: peers={len(peers)} (backup {bak})")
+
+
 def main() -> int:
     if not PEERS_JSON.exists():
         print("peers.json отсутствует — пропуск", file=sys.stderr)
@@ -290,6 +474,7 @@ def main() -> int:
     AWG_DIR.mkdir(parents=True, exist_ok=True)
     write_atomic(AWG_DIR / "awg0.conf", "\n".join(full) + "\n", 0o600)
     write_atomic(AWG_DIR / "awg0.sync.conf", "\n".join(sync) + "\n", 0o600)
+    sync_awg4(peers, keepalive)  # те же пиры — в живой awg4 (27378)
 
     if not container_running():
         print(f"{CONTAINER} не запущен — конфиг подготовлен (peers={len(peers)})")
