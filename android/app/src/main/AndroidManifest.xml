@@ -47,7 +47,7 @@
         <package android:name="ru.pyaterochka.app.browser" />
         <package android:name="ru.tander.magnit" />
         <package android:name="ru.burgerking" />
-        <package android:name="ru.vkusnoitochka" />
+        <package android:name="com.apegroup.mcdonaldsrussia" />
     </queries>
 
     <application

@@ -430,7 +430,7 @@ class VpnManager(context: Context) {
             "ru.pyaterochka.app.browser",
             "ru.tander.magnit",
             "ru.burgerking",
-            "ru.vkusnoitochka",
+            "com.apegroup.mcdonaldsrussia",
         )
     }
 }
