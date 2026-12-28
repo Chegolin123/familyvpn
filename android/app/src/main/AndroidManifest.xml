@@ -14,8 +14,11 @@
     <!-- Видимость пакета DeepSeek на Android 11+ для per-app исключения из VPN. -->
     <queries>
         <package android:name="com.deepseek.chat" />
+        <package android:name="ru.ozon.app.android" />
         <package android:name="ru.ozon.app" />
         <package android:name="ru.sberbankmobile" />
+        <package android:name="ru.sberbank.investor" />
+        <package android:name="com.idamob.tinkoff.android" />
         <package android:name="ru.tinkoff.mobile" />
         <package android:name="ru.alfabank.mobile" />
         <package android:name="ru.vtb.mobile" />
@@ -23,15 +26,28 @@
         <package android:name="ru.ok.android" />
         <package android:name="com.vk.video" />
         <package android:name="com.yandex.browser" />
+        <package android:name="com.yandex.searchapp" />
         <package android:name="ru.yandex.searchapp" />
+        <package android:name="ru.yandex.yandexmaps" />
         <package android:name="ru.yandex.maps" />
         <package android:name="ru.yandex.music" />
         <package android:name="ru.yandex.taxi" />
         <package android:name="ru.yandex.disk" />
         <package android:name="ru.yandex.mail" />
+        <package android:name="com.wildberries.ru" />
         <package android:name="ru.wildberries" />
         <package android:name="com.avito.android" />
+        <package android:name="ru.rtlabs.mobile.ebs.gosuslugi.android" />
         <package android:name="ru.gosuslugi" />
+        <package android:name="ru.yandex.market" />
+        <package android:name="com.yandex.market" />
+        <package android:name="ru.yandex.pay" />
+        <package android:name="com.yandex.wallet" />
+        <package android:name="com.ru.dixy" />
+        <package android:name="ru.pyaterochka.app.browser" />
+        <package android:name="ru.tander.magnit" />
+        <package android:name="ru.burgerking" />
+        <package android:name="ru.vkusnoitochka" />
     </queries>
 
     <application

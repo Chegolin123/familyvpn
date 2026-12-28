@@ -391,9 +391,13 @@ class VpnManager(context: Context) {
             // Маркетплейс Ozon: при включённом VPN показывает «нет соединения»
             // (антифрод/геопроверки по туннелю), хотя его IP и так исключены
             // geo-split'ом из туннеля — пускаем приложение полностью мимо VPN.
+            // Фактическая сборка на телефоне владельца: ru.ozon.app.android.
+            "ru.ozon.app.android",
             "ru.ozon.app",
             // Банки: антифрод режет сессии при виде VPN/чужеземного IP.
             "ru.sberbankmobile",
+            "ru.sberbank.investor",
+            "com.idamob.tinkoff.android",
             "ru.tinkoff.mobile",
             "ru.alfabank.mobile",
             "ru.vtb.mobile",
@@ -401,18 +405,32 @@ class VpnManager(context: Context) {
             "com.vkontakte.android",
             "ru.ok.android",
             "com.vk.video",
-            // Яндекс: браузер и сервисы.
+            // Яндекс: браузер и сервисы (фактические id сверены с телефоном).
             "com.yandex.browser",
+            "com.yandex.searchapp",
             "ru.yandex.searchapp",
+            "ru.yandex.yandexmaps",
             "ru.yandex.maps",
             "ru.yandex.music",
             "ru.yandex.taxi",
             "ru.yandex.disk",
             "ru.yandex.mail",
             // Прочие RU-сервисы.
+            "com.wildberries.ru",
             "ru.wildberries",
             "com.avito.android",
+            "ru.rtlabs.mobile.ebs.gosuslugi.android",
             "ru.gosuslugi",
+            // Маркет, платёж, продуктовый ритейл и фастфуд.
+            "ru.yandex.market",
+            "com.yandex.market",
+            "ru.yandex.pay",
+            "com.yandex.wallet",
+            "com.ru.dixy",
+            "ru.pyaterochka.app.browser",
+            "ru.tander.magnit",
+            "ru.burgerking",
+            "ru.vkusnoitochka",
         )
     }
 }
