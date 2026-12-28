@@ -14,6 +14,7 @@
     <!-- Видимость пакета DeepSeek на Android 11+ для per-app исключения из VPN. -->
     <queries>
         <package android:name="com.deepseek.chat" />
+        <package android:name="ru.ozon.app" />
     </queries>
 
     <application

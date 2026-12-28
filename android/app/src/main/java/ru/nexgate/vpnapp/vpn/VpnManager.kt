@@ -386,6 +386,12 @@ class VpnManager(context: Context) {
          * напрямую через сеть телефона. Пакет должен быть объявлен в <queries> манифеста,
          * иначе на Android 11+ PackageManager не увидит установленное приложение.
          */
-        val EXCLUDED_PACKAGE_CANDIDATES = listOf("com.deepseek.chat")
+        val EXCLUDED_PACKAGE_CANDIDATES = listOf(
+            "com.deepseek.chat",
+            // Ozon: приложение при включённом VPN показывает «нет соединения»
+            // (антифрод/геопроверки по туннелю), хотя его IP и так исключены
+            // geo-split'ом из туннеля — пускаем приложение полностью мимо VPN.
+            "ru.ozon.app",
+        )
     }
 }
