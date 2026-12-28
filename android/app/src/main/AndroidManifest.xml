@@ -15,6 +15,23 @@
     <queries>
         <package android:name="com.deepseek.chat" />
         <package android:name="ru.ozon.app" />
+        <package android:name="ru.sberbankmobile" />
+        <package android:name="ru.tinkoff.mobile" />
+        <package android:name="ru.alfabank.mobile" />
+        <package android:name="ru.vtb.mobile" />
+        <package android:name="com.vkontakte.android" />
+        <package android:name="ru.ok.android" />
+        <package android:name="com.vk.video" />
+        <package android:name="com.yandex.browser" />
+        <package android:name="ru.yandex.searchapp" />
+        <package android:name="ru.yandex.maps" />
+        <package android:name="ru.yandex.music" />
+        <package android:name="ru.yandex.taxi" />
+        <package android:name="ru.yandex.disk" />
+        <package android:name="ru.yandex.mail" />
+        <package android:name="ru.wildberries" />
+        <package android:name="com.avito.android" />
+        <package android:name="ru.gosuslugi" />
     </queries>
 
     <application

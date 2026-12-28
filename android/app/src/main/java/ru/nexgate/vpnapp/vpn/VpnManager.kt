@@ -388,10 +388,31 @@ class VpnManager(context: Context) {
          */
         val EXCLUDED_PACKAGE_CANDIDATES = listOf(
             "com.deepseek.chat",
-            // Ozon: приложение при включённом VPN показывает «нет соединения»
+            // Маркетплейс Ozon: при включённом VPN показывает «нет соединения»
             // (антифрод/геопроверки по туннелю), хотя его IP и так исключены
             // geo-split'ом из туннеля — пускаем приложение полностью мимо VPN.
             "ru.ozon.app",
+            // Банки: антифрод режет сессии при виде VPN/чужеземного IP.
+            "ru.sberbankmobile",
+            "ru.tinkoff.mobile",
+            "ru.alfabank.mobile",
+            "ru.vtb.mobile",
+            // VK и одноклассники.
+            "com.vkontakte.android",
+            "ru.ok.android",
+            "com.vk.video",
+            // Яндекс: браузер и сервисы.
+            "com.yandex.browser",
+            "ru.yandex.searchapp",
+            "ru.yandex.maps",
+            "ru.yandex.music",
+            "ru.yandex.taxi",
+            "ru.yandex.disk",
+            "ru.yandex.mail",
+            // Прочие RU-сервисы.
+            "ru.wildberries",
+            "com.avito.android",
+            "ru.gosuslugi",
         )
     }
 }
