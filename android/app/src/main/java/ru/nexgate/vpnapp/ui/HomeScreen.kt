@@ -362,7 +362,7 @@ fun HomeScreen(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // Невысокий экран (старый телефон 360×640 dp): всё компактнее, чтобы кнопка была видна без прокрутки.
         val compact = maxHeight < 700.dp
-        // В компактном режиме Земля поднята чуть выше, чтобы точки Москвы и Нидерландов не прятались под плашкой.
+        // В компактном режиме Земля поднята чуть выше, чтобы точки Москвы и Германии не прятались под плашкой.
         val earthRise = maxHeight * (if (compact) 0.50f else HOME_EARTH_RISE)
         val earthDisk = earthDiameter(maxWidth)
         val earthDiskPx = with(LocalDensity.current) { earthDisk.toPx() }
@@ -682,15 +682,16 @@ private fun geoDiskPoint(latDeg: Double, lonDeg: Double): Offset {
     return Offset(x.toFloat(), y.toFloat())
 }
 
-/** По умолчанию (VPN выключен) точка стоит на Москве, когда VPN включён — перелетает в Нидерланды. */
+/** По умолчанию (VPN выключен) точка стоит на Москве, когда VPN включён — перелетает в Германию. */
 private val HOME_POINT = geoDiskPoint(55.7558, 37.6173)
 
-private val SERVER_POINT = geoDiskPoint(52.3676, 4.9041)
+// Франкфурт-на-Майне (NL2): маячок показывает реальное расположение нового сервера.
+private val SERVER_POINT = geoDiskPoint(50.1153, 8.6823)
 
 /**
- * Маячок на Земле: «здесь вы» (Москва) и «через что идёт интернет» (Нидерланды).
- * При включении VPN точка плавно по дуге перелетает из Москвы в Нидерланды (обратно — при отключении),
- * подпись сменяется «Москва» → «Нидерланды»; пока VPN включён, от кнопки к точке идёт пунктир.
+ * Маячок на Земле: «здесь вы» (Москва) и «через что идёт интернет» (Германия).
+ * При включении VPN точка плавно по дуге перелетает из Москвы в Германию (обратно — при отключении),
+ * подпись сменяется «Москва» → «Германия»; пока VPN включён, от кнопки к точке идёт пунктир.
  */
 @Composable
 private fun ServerBeacon(
@@ -704,7 +705,7 @@ private fun ServerBeacon(
     val cs = MaterialTheme.colorScheme
     val extras = LocalFamilyColors.current
     val on = state != VpnVisualState.Off
-    // 0 — точка на Москве (VPN выключен), 1 — на Нидерландах (VPN включён).
+    // 0 — точка на Москве (VPN выключен), 1 — в Германии (VPN включён).
     val travel by animateFloatAsState(
         targetValue = if (on) 1f else 0f,
         animationSpec = tween(if (on) 950 else 750, easing = FastOutSlowInEasing),
@@ -730,7 +731,7 @@ private fun ServerBeacon(
     val labelStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
     val measurer = rememberTextMeasurer()
     val homeLabel = remember(measurer, labelStyle) { measurer.measure("Москва", labelStyle) }
-    val serverLabel = remember(measurer, labelStyle) { measurer.measure("Нидерланды", labelStyle) }
+    val serverLabel = remember(measurer, labelStyle) { measurer.measure("Германия", labelStyle) }
 
     Canvas(modifier) {
         if (diskPx <= 0f) return@Canvas
@@ -810,7 +811,7 @@ private fun ServerBeacon(
         }
         drawCircle(color = dotColor, radius = 3.2.dp.toPx(), center = dot)
 
-        // Подпись-плашка: «Москва» тает к середине пути, «Нидерланды» проявляется после неё.
+        // Подпись-плашка: «Москва» тает к середине пути, «Германия» проявляется после неё.
         fun drawChip(layout: TextLayoutResult, alpha: Float) {
             if (alpha <= 0.01f) return
             val padH = 6.dp.toPx()
@@ -1156,9 +1157,13 @@ private fun ServerFooter(
     val cs = MaterialTheme.colorScheme
     val extras = LocalFamilyColors.current
     val host = profile?.network?.endpointHost ?: "—"
-    // «Нидерланды» — пока сервер в NL (как «United States» на фото); для другого адреса честно «Сервер».
+    // «Германия» — новый сервер NL2 (Франкфурт); старое NL-значение оставлено для совместимости.
     val title = remember(host) {
-        if (host.startsWith("nl.") || host == "31.76.78.218") "Нидерланды" else "Сервер"
+        when {
+            host == "31.76.78.218" -> "Нидерланды"
+            host.startsWith("nl.") || host == "152.234.216.123" || host == "vm66907.hostinux.network" -> "Германия"
+            else -> "Сервер"
+        }
     }
     Column(modifier = modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         GlassCard(
