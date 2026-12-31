@@ -244,16 +244,18 @@ fun HomeScreen(
         cancelRequested = false
         showMessage(null)
         try {
-            val refreshed = graph.refreshProfile()
-            if (refreshed == RefreshOutcome.Revoked) return
-            if (refreshed is RefreshOutcome.Error) {
-                showMessage(
-                    "Не удалось обновить настройки VPN (${refreshed.message}). " +
-                        "Пробую подключиться с прежними настройками."
-                )
+            // Сначала поднимаем туннель по сохранённому профилю: прямой HTTPS до API
+            // может быть заблокирован в сети (TCP до IP не проходит), а через уже
+            // поднятый туннель профиль и чат обновятся сами. Раньше здесь сначала
+            // шёл refreshProfile() с 3 попытками по 15 с — подключение замирало до ~45 с.
+            graph.connectNow()?.let { err ->
+                showMessage(err)
+                return
             }
-            if (cancelRequested) return
-            graph.connectNow()?.let { showMessage(it) }
+            // Фоновое обновление профиля после UP: не блокирует UI и не задерживает connect.
+            scope.launch {
+                runCatching { graph.refreshProfile() }
+            }
         } finally {
             busy = false
         }
@@ -278,7 +280,7 @@ fun HomeScreen(
 
     LaunchedEffect(Unit) {
         val outcome = graph.refreshProfile()
-        if (outcome is RefreshOutcome.Error) {
+        if (outcome is RefreshOutcome.Error && profile == null) {
             showMessage("Не удалось обновить настройки VPN: проверьте интернет и попробуйте позже.")
         }
     }
