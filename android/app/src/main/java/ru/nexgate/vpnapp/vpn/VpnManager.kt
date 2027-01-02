@@ -3,6 +3,7 @@ package ru.nexgate.vpnapp.vpn
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -97,6 +98,16 @@ class VpnManager(context: Context) {
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
+            // Когда VPN поднят, системный default callback может прислать сам VPN
+            // (TRANSPORT_VPN). Если передать его в setUnderlyingNetworks, UDP-сокет
+            // amneziawg-go привязывается к tun0 и handshake уходит сам в себя —
+            // пакеты не выходят в Wi-Fi/LTE. Игнорируем VPN-сеть, оставляя
+            // автоматический выбор underlying network системой.
+            val caps = runCatching { connectivityManager.getNetworkCapabilities(network) }.getOrNull()
+            if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
+                Log.i(LOG_TAG, "default network is VPN; ignoring for underlying selection")
+                return
+            }
             val key = networkKey(network)
             // Лёгкий путь: указываем новую underlying network живому VpnService.
             // No-op, если туннель сейчас DOWN (service ещё не создан).

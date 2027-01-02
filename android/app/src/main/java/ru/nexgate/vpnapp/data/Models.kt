@@ -34,6 +34,13 @@ data class VpnProfile(
 /** Разбор JSON-профиля, который отдаёт control-plane API. */
 object ProfileJson {
 
+    // Аварийный адрес входа на новом VPS (Play2Go, 144.31.54.158). Нужен только
+    // для уже сохранённых на устройстве профилей, где ещё указан забаненный IP
+    // 152.234.216.123: приложение не сможет обновить профиль до первого подключения.
+    private const val LEGACY_ENDPOINT_HOST = "152.234.216.123"
+    private const val FALLBACK_ENDPOINT_HOST = "144.31.54.158"
+    private const val FALLBACK_ENDPOINT_PORT = 41285
+
     fun parse(text: String): VpnProfile {
         val root = JSONObject(text)
         val deviceJson = root.getJSONObject("device")
@@ -53,9 +60,12 @@ object ProfileJson {
             val value = awgJson.opt(key)
             if (value != null && value != JSONObject.NULL) awg[key] = value
         }
+        val rawEndpointHost = net.getString("endpoint_host")
+        val rawEndpointPort = net.getInt("endpoint_port")
+        val useFallback = rawEndpointHost.isBlank() || rawEndpointHost == LEGACY_ENDPOINT_HOST
         val network = NetworkProfile(
-            endpointHost = net.getString("endpoint_host"),
-            endpointPort = net.getInt("endpoint_port"),
+            endpointHost = if (useFallback) FALLBACK_ENDPOINT_HOST else rawEndpointHost,
+            endpointPort = if (useFallback) FALLBACK_ENDPOINT_PORT else rawEndpointPort,
             serverPubkey = net.getString("server_pubkey"),
             dns = net.optJSONArray("dns").toStringList(),
             mtu = net.optInt("mtu", 1280),
