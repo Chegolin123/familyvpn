@@ -687,8 +687,8 @@ private fun geoDiskPoint(latDeg: Double, lonDeg: Double): Offset {
 /** По умолчанию (VPN выключен) точка стоит на Москве, когда VPN включён — перелетает в Германию. */
 private val HOME_POINT = geoDiskPoint(55.7558, 37.6173)
 
-// Франкфурт-на-Майне (NL2): маячок показывает реальное расположение нового сервера.
-private val SERVER_POINT = geoDiskPoint(50.1153, 8.6823)
+// Неймеген/Эйгелсховен (Play2Go, NL): маячок показывает реальное расположение сервера.
+private val SERVER_POINT = geoDiskPoint(50.89, 6.06)
 
 /**
  * Маячок на Земле: «здесь вы» (Москва) и «через что идёт интернет» (Германия).
@@ -733,7 +733,7 @@ private fun ServerBeacon(
     val labelStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
     val measurer = rememberTextMeasurer()
     val homeLabel = remember(measurer, labelStyle) { measurer.measure("Москва", labelStyle) }
-    val serverLabel = remember(measurer, labelStyle) { measurer.measure("Германия", labelStyle) }
+    val serverLabel = remember(measurer, labelStyle) { measurer.measure("Нидерланды", labelStyle) }
 
     Canvas(modifier) {
         if (diskPx <= 0f) return@Canvas
@@ -1159,9 +1159,10 @@ private fun ServerFooter(
     val cs = MaterialTheme.colorScheme
     val extras = LocalFamilyColors.current
     val host = profile?.network?.endpointHost ?: "—"
-    // «Германия» — новый сервер NL2 (Франкфурт); старое NL-значение оставлено для совместимости.
+    // «Нидерланды» — текущий сервер Play2Go; старые значения оставлены для совместимости.
     val title = remember(host) {
         when {
+            host == "144.31.54.158" -> "Нидерланды"
             host == "31.76.78.218" -> "Нидерланды"
             host.startsWith("nl.") || host == "152.234.216.123" || host == "vm66907.hostinux.network" -> "Германия"
             else -> "Сервер"
